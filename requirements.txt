@@ -1,0 +1,6 @@
+numpy
+scipy
+pandas
+statsmodels  # reference implementation for tests only
+pytest
+matplotlib
