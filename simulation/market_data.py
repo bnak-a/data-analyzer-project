@@ -1,0 +1,78 @@
+"""Fit the GBM simulator to a real stock: load prices, cut them into 10-minute bars,
+estimate annualized mu and sigma from intraday returns.
+
+Overnight gaps: the move from one day's last bar to the next day's first bar spans
+~17.5 hours of closed market, not 10 minutes, so it is dropped by default rather than
+counted as one bar. Brennan chose trading-hours-only volatility (2026-12-20), since the
+simulator models trading hours only; pass drop_overnight=False to keep the gaps.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from .gbm import BAR_MINUTES, DT, GBMEstimate, estimate_from_log_returns
+
+
+def load_prices_csv(path, time_col="Datetime", price_col="Close"):
+    """Read a CSV of timestamped prices into a float Series indexed by timestamp."""
+    df = pd.read_csv(path, parse_dates=[time_col])
+    s = df.set_index(time_col)[price_col].astype(float).sort_index()
+    return s[~s.index.duplicated()].dropna()
+
+
+def fetch_prices(ticker, period="60d", interval="5m"):
+    """Download regular-session intraday closes from Yahoo Finance's chart endpoint.
+
+    Yahoo serves 5-minute bars for roughly the last 60 days and has no 10-minute
+    interval, so fetch 5-minute bars and pass the result to to_bars(). Timestamps are
+    converted to exchange-local time and moved to each bar's END, so a close is stamped
+    with the time it was observed. Uses only the standard library (no yfinance).
+    """
+    import json
+    import urllib.parse
+    import urllib.request
+
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}"
+           f"?interval={interval}&range={period}&includePrePost=false")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.load(resp)
+    chart = payload.get("chart", {})
+    if chart.get("error") or not chart.get("result"):
+        raise ValueError(f"no data returned for {ticker!r}: {chart.get('error')}")
+    res = chart["result"][0]
+    tz = res["meta"].get("exchangeTimezoneName", "America/New_York")
+    close = res["indicators"]["quote"][0]["close"]
+    step = pd.Timedelta(interval.replace("m", "min"))
+    idx = (pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert(tz)
+           .tz_localize(None) + step)
+    s = pd.Series(close, index=idx, dtype=float, name=ticker).dropna()
+    reg = res["meta"].get("currentTradingPeriod", {}).get("regular")
+    if reg:  # drop the stray print stamped after the closing bell
+        bell = (pd.Timestamp(reg["end"], unit="s", tz="UTC").tz_convert(tz).tz_localize(None))
+        tod = s.index - s.index.normalize()
+        s = s[tod <= bell - bell.normalize()]
+    return s[~s.index.duplicated(keep="last")].sort_index()
+
+
+def to_bars(prices, minutes=BAR_MINUTES):
+    """Last price in each `minutes`-long bar. Empty bars (market closed) are dropped."""
+    return prices.resample(f"{minutes}min", label="right", closed="right").last().dropna()
+
+
+def calibrate(prices, dt=DT, drop_overnight=True):
+    """Estimate annualized GBM mu and sigma from a timestamped bar series.
+
+    prices: Series of bar closes indexed by timestamp (e.g. to_bars(fetch_prices("AAPL"))).
+    """
+    prices = prices.dropna()
+    r = np.diff(np.log(prices.to_numpy(dtype=float)))
+    if drop_overnight:
+        days = pd.DatetimeIndex(prices.index).normalize()
+        r = r[days[1:] == days[:-1]]
+    return estimate_from_log_returns(r, dt)
+
+
+__all__ = ["GBMEstimate", "calibrate", "fetch_prices", "load_prices_csv", "to_bars"]

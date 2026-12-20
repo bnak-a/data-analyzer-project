@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy effectiveness by stock</title>
+<meta name="claude:search" content="A trading strategy dashboard that grades momentum and moving-average crossover rules on each stock. Pick a stock and strategy to see its verdict, alpha from a QR regression, a price chart against simulated Geometric Brownian Motion paths, equity curves and a residual-based strategy adjustment. Similar to a quant backtest report.">
+<style>
+.viz-root{color-scheme:light;--surface-0:#f6f6f4;--surface-1:#ffffff;--border:#e3e3e0;--grid:#ececea;
+ --text-primary:#191919;--text-secondary:#666666;--series-1:#257de0;--series-2:#f47230;--series-3:#00b894;
+ --band-1:#cce3fd;--band-2:#9dc8f7;--bar:#84b9f3;--marker:#191919;
+ --good:#0a7d2c;--warn:#9a6700;--bad:#c4302b;--neutral:#666666}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) .viz-root{color-scheme:dark;
+ --surface-0:#111111;--surface-1:#191919;--border:#2e2e2e;--grid:#262626;--text-primary:#efefef;--text-secondary:#9c9c9c;
+ --series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--band-1:#0e3d7e;--band-2:#1757ac;--bar:#1b64be;--marker:#efefef;
+ --good:#3fb950;--warn:#d29922;--bad:#f85149;--neutral:#9c9c9c}}
+:root[data-theme="dark"] .viz-root{color-scheme:dark;
+ --surface-0:#111111;--surface-1:#191919;--border:#2e2e2e;--grid:#262626;--text-primary:#efefef;--text-secondary:#9c9c9c;
+ --series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--band-1:#0e3d7e;--band-2:#1757ac;--bar:#1b64be;--marker:#efefef;
+ --good:#3fb950;--warn:#d29922;--bad:#f85149;--neutral:#9c9c9c}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.viz-root{background:var(--surface-0);color:var(--text-primary);min-height:100vh;padding:24px}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 2px}
+.sub{color:var(--text-secondary);margin:0 0 16px}
+.filters{display:flex;gap:16px;flex-wrap:wrap;align-items:end;margin-bottom:16px}
+.filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-secondary)}
+select{font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);min-width:180px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+.tile,.card{background:var(--surface-1);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.tile .k{font-size:12px;color:var(--text-secondary)}
+.tile .v{font-size:24px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}
+.tile .d{font-size:12px;color:var(--text-secondary);margin-top:2px}
+.verdict .v{display:flex;gap:8px;align-items:center}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+@media (max-width:860px){.grid2{grid-template-columns:1fr}}
+.card .note{color:var(--text-secondary);font-size:12px;margin:0 0 8px}
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{fill:var(--text-secondary);font-size:11px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);margin:4px 0}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+.swb{width:12px;height:10px;border-radius:2px;display:inline-block}
+.tip{position:fixed;pointer-events:none;background:var(--surface-1);color:var(--text-primary);border:1px solid var(--border);
+ border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.15);display:none;z-index:9;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--grid)}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--text-secondary);font-weight:500}
+details{margin-top:8px}summary{cursor:pointer;color:var(--text-secondary);font-size:12px}
+.full{margin-bottom:12px}
+.pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);color:var(--text-secondary)}
+footer{color:var(--text-secondary);font-size:12px;margin-top:20px}
+</style>
+</head>
+<body>
+<div class="viz-root"><div class="wrap">
+<h1>Strategy effectiveness by stock</h1>
+<p class="sub">Each stock's 10-minute bars are fitted with Geometric Brownian Motion. The strategy's settings are tuned on the first 70% of the bars and graded by QR regression on the last 30%, which it never saw. Every simulated GBM path goes through the same tuning and grading. Those paths have no edge by construction, so they show what luck looks like, and the stock is ranked against them.</p>
+<div class="filters">
+ <label>Stock<select id="stock"></select></label>
+ <label>Strategy<select id="strategy"></select></label>
+ <span id="src" class="pill"></span>
+</div>
+<div class="tiles" id="tiles"></div>
+<div class="grid2">
+ <div class="card"><h2>Real price vs simulated GBM paths</h2><p class="note">Bands hold 50% and 90% of simulated paths.</p><div id="c_fan"></div></div>
+ <div class="card"><h2>Growth of $1 on the real history</h2><p class="note">After trading costs. Dashed line: settings tuned to the left, graded to the right.</p><div id="c_eq"></div></div>
+</div>
+<div class="grid2">
+ <div class="card"><h2>Alpha t-statistic: this stock vs no-edge paths</h2><p class="note">QR regression r_strategy = alpha + beta r_stock + e, one fit per path.</p><div id="c_hist"></div></div>
+ <div class="card"><h2>Residual adjustment, judged on unseen bars</h2><p class="note" id="adj_note"></p><div id="c_adj"></div></div>
+</div>
+<div class="grid2">
+ <div class="card"><h2>What predicts the residuals?</h2><p class="note">Residuals regressed on conditions known at each bar, on the first part of the history.</p><div id="t_resid"></div></div>
+ <div class="card"><h2>Model and tuning</h2><div id="t_model"></div></div>
+</div>
+<footer id="foot"></footer>
+</div></div>
+<div class="tip" id="tip"></div>
+<script>
+const DATA = /*DATA*/;
+const $ = id => document.getElementById(id);
+const css = v => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(v).trim();
+const fmtPct = (x, d=1) => isFinite(x) ? (100*x).toFixed(d)+'%' : 'n/a';
+const fmt = (x, d=2) => isFinite(x) ? (+x).toFixed(d) : 'n/a';
+const NS = 'http://www.w3.org/2000/svg';
+const tip = $('tip');
+function el(tag, attrs, parent){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e}
+function showTip(ev, html){tip.innerHTML=html;tip.style.display='block';const x=Math.min(ev.clientX+14, innerWidth-tip.offsetWidth-8);tip.style.left=x+'px';tip.style.top=(ev.clientY+14)+'px'}
+function hideTip(){tip.style.display='none'}
+function ticks(lo, hi, n=5){const span=hi-lo||1;const step=Math.pow(10,Math.floor(Math.log10(span/n)));const m=[1,2,5,10].find(m=>span/(step*m)<=n)*step;const out=[];for(let v=Math.ceil(lo/m)*m;v<=hi+1e-12;v+=m)out.push(+v.toFixed(10));return out}
+function legend(items){return '<div class="legend">'+items.map(i=>`<span><i class="${i.box?'swb':'sw'}" style="background:${i.color}"></i>${i.name}</span>`).join('')+'</div>'}
+function table(head, rows){return '<table><thead><tr>'+head.map(h=>`<th>${h}</th>`).join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+'</tbody></table>'}
+
+// Line chart with optional bands, crosshair tooltip, end labels.
+function lineChart(host, {x, series, bands=[], yfmt=v=>fmt(v,2), legendItems, vline}){
+  const W=540,H=260,m={l:48,r:86,t:10,b:26};
+  host.innerHTML=(legendItems?legend(legendItems):'');
+  const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img'},host);
+  const all=[...series.flatMap(s=>s.values),...bands.flatMap(b=>[...b.lo,...b.hi])].filter(isFinite);
+  let lo=Math.min(...all),hi=Math.max(...all);const pad=(hi-lo)*0.05||1;lo-=pad;hi+=pad;
+  const n=x.length,X=i=>m.l+(W-m.l-m.r)*i/(n-1),Y=v=>m.t+(H-m.t-m.b)*(1-(v-lo)/(hi-lo));
+  for(const t of ticks(lo,hi)){el('line',{x1:m.l,x2:W-m.r,y1:Y(t),y2:Y(t),stroke:css('--grid')},svg);el('text',{x:m.l-6,y:Y(t)+4,'text-anchor':'end'},svg).textContent=yfmt(t)}
+  for(const f of [0,0.5,1]){const i=Math.round(f*(n-1));el('text',{x:X(i),y:H-8,'text-anchor':f==0?'start':f==1?'end':'middle'},svg).textContent=x[i].slice(0,10)}
+  for(const b of bands){let d='';b.hi.forEach((v,i)=>d+=(i?'L':'M')+X(i)+','+Y(v));for(let i=n-1;i>=0;i--)d+='L'+X(i)+','+Y(b.lo[i]);el('path',{d:d+'Z',fill:b.color,stroke:'none'},svg)}
+  if(vline!=null){el('line',{x1:X(vline),x2:X(vline),y1:m.t,y2:H-m.b,stroke:css('--text-secondary'),'stroke-dasharray':'3 3'},svg)}
+  const ends=[];
+  for(const s of series){const d=s.values.map((v,i)=>(i?'L':'M')+X(i)+','+Y(v)).join('');el('path',{d,fill:'none',stroke:s.color,'stroke-width':2,'stroke-linejoin':'round','stroke-dasharray':s.dash||''},svg);
+    ends.push({y:Y(s.values[n-1]),name:s.name,color:s.color})}
+  ends.sort((a,b)=>a.y-b.y);for(let i=1;i<ends.length;i++)if(ends[i].y-ends[i-1].y<13)ends[i].y=ends[i-1].y+13;
+  for(const e of ends){el('text',{x:W-m.r+6,y:e.y+4,style:'fill:var(--text-primary)'},svg).textContent=e.name}
+  const cross=el('line',{y1:m.t,y2:H-m.b,stroke:css('--text-secondary'),opacity:0},svg);
+  const hit=el('rect',{x:m.l,y:m.t,width:W-m.l-m.r,height:H-m.t-m.b,fill:'transparent'},svg);
+  hit.addEventListener('mousemove',ev=>{const r=svg.getBoundingClientRect();const px=(ev.clientX-r.left)*W/r.width;const i=Math.max(0,Math.min(n-1,Math.round((px-m.l)/(W-m.l-m.r)*(n-1))));
+    cross.setAttribute('x1',X(i));cross.setAttribute('x2',X(i));cross.setAttribute('opacity',.6);
+    showTip(ev,`<b>${x[i]}</b><br>`+series.map(s=>`<i class="sw" style="background:${s.color}"></i> ${s.name}: ${yfmt(s.values[i])}`).join('<br>')+bands.map(b=>`<br>${b.name}: ${yfmt(b.lo[i])} to ${yfmt(b.hi[i])}`).join(''))});
+  hit.addEventListener('mouseleave',()=>{cross.setAttribute('opacity',0);hideTip()});
+}
+
+function histChart(host, {hist, marker, markerName, xlabel}){
+  const W=540,H=240,m={l:40,r:14,t:22,b:34};host.innerHTML='';
+  const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img'},host);
+  const e=hist.edges,c=hist.counts,total=c.reduce((a,b)=>a+b,0),cmax=Math.max(...c,1);
+  const X=v=>m.l+(W-m.l-m.r)*(v-e[0])/(e[e.length-1]-e[0]),Y=v=>m.t+(H-m.t-m.b)*(1-v/cmax);
+  for(const t of ticks(0,cmax,4)){el('line',{x1:m.l,x2:W-m.r,y1:Y(t),y2:Y(t),stroke:css('--grid')},svg);el('text',{x:m.l-6,y:Y(t)+4,'text-anchor':'end'},svg).textContent=t}
+  for(const t of ticks(e[0],e[e.length-1],8))el('text',{x:X(t),y:H-18,'text-anchor':'middle'},svg).textContent=t;
+  el('text',{x:(m.l+W-m.r)/2,y:H-2,'text-anchor':'middle'},svg).textContent=xlabel;
+  c.forEach((k,i)=>{const x0=X(e[i])+1,x1=X(e[i+1])-1,h=Math.max(0,Y(0)-Y(k));
+    const r=el('path',{d:`M${x0},${Y(0)}V${Y(0)-h+Math.min(3,h)}q0,-${Math.min(3,h)} ${Math.min(3,h)},-${Math.min(3,h)}H${x1-Math.min(3,h)}q${Math.min(3,h)},0 ${Math.min(3,h)},${Math.min(3,h)}V${Y(0)}Z`,fill:css('--bar')},svg);
+    const hit=el('rect',{x:X(e[i]),y:m.t,width:X(e[i+1])-X(e[i]),height:H-m.t-m.b,fill:'transparent'},svg);
+    hit.addEventListener('mousemove',ev=>showTip(ev,`${fmt(e[i],2)} to ${fmt(e[i+1],2)}<br>${k} of ${total} simulated paths`));hit.addEventListener('mouseleave',hideTip)});
+  el('line',{x1:m.l,x2:W-m.r,y1:Y(0),y2:Y(0),stroke:css('--text-secondary')},svg);
+  if(isFinite(marker)){const mx=X(Math.max(e[0],Math.min(e[e.length-1],marker)));
+    el('line',{x1:mx,x2:mx,y1:m.t-4,y2:Y(0),stroke:css('--series-2'),'stroke-width':2.5},svg);
+    const t=el('text',{x:mx,y:m.t-8,'text-anchor':mx>W-120?'end':'middle',style:'fill:var(--text-primary);font-weight:600'},svg);t.textContent=`${markerName}: ${fmt(marker,2)}`}
+}
+
+const stocks=[...new Set(DATA.reports.map(r=>r.stock))];
+const strategies=[...new Set(DATA.reports.map(r=>r.strategy))];
+const NICE={momentum:'Momentum',ma_crossover:'MA crossover'};
+$('stock').innerHTML=stocks.map(s=>`<option>${s}</option>`).join('');
+$('strategy').innerHTML=strategies.map(s=>`<option value="${s}">${NICE[s]||s}</option>`).join('');
+$('stock').onchange=$('strategy').onchange=render;
+
+function render(){
+  const R=DATA.reports.find(r=>r.stock==$('stock').value&&r.strategy==$('strategy').value);if(!R)return;
+  const C=R.charts,re=R.real,v=R.verdict,rs=R.residuals,sm=R.sim;
+  $('src').textContent=`${R.source} · ${R.start} to ${R.end} · ${R.bars} ten-minute bars`;
+  const vcol={Effective:'--good','Weak evidence':'--warn','No edge':'--neutral',Harmful:'--bad'}[v.label];
+  const params=Object.entries(R.tuning.params).map(([k,x])=>`${k}=${x}`).join(', ');
+  $('tiles').innerHTML=`
+   <div class="tile verdict"><div class="k">Verdict</div><div class="v"><i class="dot" style="background:var(${vcol})"></i>${v.label}</div><div class="d">${v.why}</div></div>
+   <div class="tile"><div class="k">Alpha t vs no-edge paths (unseen bars)</div><div class="v">${fmt(v.alpha_t_percentile,0)}th pct</div><div class="d">real t = ${fmt(re.alpha_t)}</div></div>
+   <div class="tile"><div class="k">Alpha per year (unseen bars)</div><div class="v">${fmtPct(re.alpha_annual)}</div><div class="d">beta ${fmt(re.beta)} · R² ${fmt(re.rsquared)}</div></div>
+   <div class="tile"><div class="k">Information ratio (unseen bars)</div><div class="v">${fmt(re.info_ratio)}</div><div class="d">alpha per unit of residual risk</div></div>
+   <div class="tile"><div class="k">Sharpe vs buy &amp; hold (unseen bars)</div><div class="v">${fmt(re.sharpe)} <span style="font-size:15px;color:var(--text-secondary)">vs ${fmt(re.bh_sharpe)}</span></div><div class="d">tuned settings ${params}</div></div>`;
+
+  lineChart($('c_fan'),{x:C.times,yfmt:v=>'$'+fmt(v,2),
+    bands:[{name:'90% of paths',lo:C.fan.p5,hi:C.fan.p95,color:css('--band-1')},{name:'50% of paths',lo:C.fan.p25,hi:C.fan.p75,color:css('--band-2')}],
+    series:[{name:'Median sim',values:C.fan.p50,color:css('--text-secondary'),dash:'4 3'},{name:R.stock,values:C.real,color:css('--series-2')}],
+    legendItems:[{name:R.stock+' (real)',color:css('--series-2')},{name:'Median simulated',color:css('--text-secondary')},{name:'50% band',color:css('--band-2'),box:1},{name:'90% band',color:css('--band-1'),box:1}]});
+  lineChart($('c_eq'),{x:C.times,yfmt:v=>'$'+fmt(v,3),
+    vline:C.split_index,series:[{name:'Buy & hold',values:C.eq_buy_hold,color:css('--series-1')},{name:NICE[R.strategy]||R.strategy,values:C.eq_strategy,color:css('--series-2')}],
+    legendItems:[{name:'Buy & hold',color:css('--series-1')},{name:NICE[R.strategy]||R.strategy,color:css('--series-2')}]});
+  histChart($('c_hist'),{hist:C.alpha_t_hist,marker:re.alpha_t,markerName:R.stock,xlabel:'alpha t-statistic (simulated paths)'});
+  $('c_hist').insertAdjacentHTML('beforeend',`<details><summary>Table view</summary>${table(['Unseen bars','No-edge paths (median)',R.stock],[
+    ['Alpha per year',fmtPct(sm.alpha_annual),fmtPct(re.alpha_annual)],['Alpha t',fmt(sm.alpha_t),fmt(re.alpha_t)],['Beta',fmt(sm.beta),fmt(re.beta)],
+    ['Info ratio',fmt(sm.info_ratio),fmt(re.info_ratio)],['Residual lag-1 autocorr',fmt(sm.resid_ac1,3),fmt(re.resid_ac1,3)],
+    ['Sharpe',fmt(sm.sharpe),fmt(re.sharpe)],['Buy & hold Sharpe',fmt(sm.bh_sharpe),fmt(re.bh_sharpe)],['Max drawdown',fmtPct(sm.max_drawdown),fmtPct(re.max_drawdown)],
+    ['Time invested',fmtPct(sm.exposure,0),fmtPct(re.exposure,0)],['Paths with alpha t > 1.96',fmtPct(sm['share_alpha_t_gt_1.96']),''],['Paths beating buy & hold',fmtPct(sm.p_beats_buy_hold,0),'']])}</details>`);
+
+  const keep=rs.keep_adjusted;
+  $('adj_note').textContent = !rs.adjusted ? 'The residuals showed no significant pattern (F-test p ≥ 0.05), so the rule was left as is.'
+    : keep ? `The adjusted rule improved the information ratio by ${fmt(rs.ir_gain)} on unseen bars, more than ${fmt(rs.ir_gain_percentile,0)}% of no-edge paths. Keep it.`
+    : `The adjusted rule changed the information ratio by ${fmt(rs.ir_gain)} on unseen bars (${fmt(rs.ir_gain_percentile,0)}th percentile of no-edge paths). Keep the original.`;
+  const n0=C.eq_test_times.length;const splitIdx=null;
+  lineChart($('c_adj'),{x:C.eq_test_times,yfmt:v=>'$'+fmt(v,3),
+    series:[{name:'Original',values:C.eq_test_original,color:css('--series-2')},...(rs.adjusted?[{name:'Adjusted',values:C.eq_test_adjusted,color:css('--series-3')}]:[])],
+    legendItems:[{name:'Original rule',color:css('--series-2')},...(rs.adjusted?[{name:'Residual-adjusted rule',color:css('--series-3')}]:[])]});
+  $('c_adj').insertAdjacentHTML('beforeend',`<details><summary>Table view</summary>${table(['Unseen bars','Original','Adjusted'],[
+    ['Information ratio',fmt(rs.test_ir_before),fmt(rs.test_ir_after)],['Sharpe',fmt(rs.test_sharpe_before),fmt(rs.test_sharpe_after)],['Time invested',fmtPct(rs.exposure_before,0),fmtPct(rs.exposure_after,0)]])}
+    <p class="note">On no-edge paths the residual model was significant ${fmtPct(rs.null_share_significant,0)} of the time (about 5% is expected from chance).</p></details>`);
+
+  const M=rs.model;
+  const LBL={const:'Intercept',vol_ratio:'Choppiness (2h vol / 2d vol)',move_1h:'Last hour move',move_1d:'Last day move'};
+  $('t_resid').innerHTML = M ? table(['Condition','Coefficient (bp/bar)','t'],M.names.map((n,i)=>[LBL[n]||n,fmt(M.coef[i]*1e4,3),fmt(M.t[i])]))
+    +`<p class="note" style="margin-top:8px">F-test p = ${fmt(M.f_pvalue,3)} on ${M.n_obs} invested bars. ${M.significant?'Significant: the strategy was adjusted.':'Not significant: no adjustment.'}</p>` : '<p class="note">Too few invested bars to fit.</p>';
+  const g=R.gbm,t=R.tuning;
+  $('t_model').innerHTML=table(['GBM fit','Annualized','Per 10-minute bar'],[
+    ['Drift mu',`${fmtPct(g.mu)} ± ${fmtPct(g.mu_se)}`,`${fmt(g.mu_per_bar*1e4,3)} bp`],['Volatility sigma',`${fmtPct(g.sigma)} ± ${fmtPct(g.sigma_se)}`,`${fmt(g.sigma_per_bar*1e4,2)} bp`]])
+   +'<div style="height:10px"></div>'+table(['Tuning (best Sharpe on first 70%)',R.stock,'No-edge paths (median)'],[
+    ['Chosen settings',params,''],['Settings searched',t.grid_size,t.grid_size],['Sharpe, tuning bars',fmt(t.train_sharpe),fmt(t.null_train_sharpe)],
+    ['Sharpe, unseen bars',fmt(t.test_sharpe),fmt(t.null_test_sharpe)],['Buy & hold, unseen bars',fmt(t.test_bh_sharpe),''],
+    ['Edge vs buy & hold, tuning bars',`${fmt(t.train_edge_percentile,0)}th pct`,''],['Edge vs buy & hold, unseen bars',`${fmt(t.test_edge_percentile,0)}th pct`,'']])
+   +`<p class="note" style="margin-top:8px">Tuned from bars up to ${t.split_time}. A high percentile on tuning bars but not on unseen bars means the tuning fit noise.</p>`;
+  $('foot').textContent=`${R.settings.n_paths} simulated paths per set · cost ${R.settings.cost_bps} bp per unit traded · settings and residual model fit on first ${R.settings.train_frac*100}% of history · generated ${DATA.generated}. Stocks named SIM-… are synthetic series, not real market data.`;
+}
+render();
+</script>
+</body>
+</html>
