@@ -1,8 +1,14 @@
 """One stock, one strategy, end to end.
 
-  1. calibrate GBM mu, sigma from the stock's 10-minute bars    (simulation.calibrate)
-  2. simulate many GBM paths as long as the stock's history     (simulation.simulate_gbm)
-  3. tune the strategy's settings on the first 70% of the stock's bars (best Sharpe)
+  1. calibrate GBM mu, sigma from the stock's price bars        (simulation.calibrate)
+  2. simulate many no-edge paths as long as the stock's history. By default these are GBM
+     paths with the stock's own time-of-day volatility, volatility clustering and fat
+     tails                                                      (simulation.simulate_history)
+     null="gbm" uses plain constant-volatility GBM instead      (simulation.simulate_gbm)
+  3. choose the strategy's settings from the first 70% of the stock's bars:
+     momentum, ma_crossover   best Sharpe on those bars themselves
+     reversion, breakout      fit the history model on those bars and refine the settings on
+                              fresh paths simulated from it     (trading.refine)
   4. grade the tuned rule with QR regression on the last 30%, bars it was not tuned on
                                                                  (analysis.grade)
   5. adjust the rule from its residuals: fit the residual model on the first 70%, judge
@@ -20,19 +26,24 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
-from simulation import BARS_PER_YEAR, DT, calibrate, simulate_gbm
-from trading import STRATEGIES
+from simulation import (BAR_MINUTES, BARS_PER_DAY, BARS_PER_YEAR, DT, bar_slots, bars_for,
+                        calibrate, fit_history_model, realism_stats, simulate_gbm, simulate_history)
+from trading import INTRADAY, REFINE_GRID, STRATEGIES, refine, sessions_from_index
 from trading.backtest import returns_from_positions, sharpe
 from trading.tune import param_grid
 
 from .adjust import adjust_positions, fit_residual_model, residual_features
 from .grade import grade
 
-# GUESS: windows in 10-minute bars. 6 = 1 hour, 39 = 1 trading day.
+# GUESS: windows from 30 minutes to 4 days, the same spans of time at either bar size.
+D = BARS_PER_DAY
 GRIDS = {
-    "ma_crossover": param_grid(fast=[3, 6, 12, 24], slow=[24, 39, 78, 156],
+    "ma_crossover": param_grid(fast=[bars_for(m) for m in (30, 60, 120, 240)],
+                               slow=[bars_for(240), D, 2 * D, 4 * D],
                                constraint=lambda fast, slow: fast < slow),
-    "momentum": param_grid(lookback=[3, 6, 12, 39, 78, 156]),
+    "momentum": param_grid(lookback=[*(bars_for(m) for m in (30, 60, 120)), D, 2 * D, 4 * D]),
+    "reversion": REFINE_GRID,
+    "breakout": REFINE_GRID,
 }
 TRAIN_FRAC = 0.7  # GUESS: share of history used to fit the residual model
 
@@ -63,14 +74,14 @@ def _thin(a, n=400):
 
 
 def _verdict(pct_alpha_t: float, real_alpha: float) -> tuple[str, str]:
-    # GUESS thresholds: one-sided 95% / 80% against the GBM null.
+    # GUESS thresholds: one-sided 95% / 80% against the no-edge paths.
     if pct_alpha_t >= 95 and real_alpha > 0:
-        return "Effective", "Alpha on unseen bars beats 95% of no-edge GBM paths tuned the same way."
+        return "Effective", "Alpha on unseen bars beats 95% of no-edge simulated paths tuned the same way."
     if pct_alpha_t >= 80 and real_alpha > 0:
         return "Weak evidence", "Alpha on unseen bars is high, but tuning luck gets this on 1 path in 5 or more."
     if pct_alpha_t <= 5:
-        return "Harmful", "Alpha on unseen bars is worse than 95% of no-edge GBM paths."
-    return "No edge", "Alpha on unseen bars is within what tuning luck produces on GBM paths."
+        return "Harmful", "Alpha on unseen bars is worse than 95% of no-edge simulated paths."
+    return "No edge", "Alpha on unseen bars is within what tuning luck produces on no-edge paths."
 
 
 def trading_hours_only(bars: pd.Series) -> pd.Series:
@@ -86,6 +97,22 @@ def trading_hours_only(bars: pd.Series) -> pd.Series:
     return pd.Series(np.exp(lp), index=bars.index, name=bars.name)
 
 
+def _trades(prices, positions, index, cost_bps) -> dict:
+    """Round trips on the unseen bars: how many, how often right, profit per trip in bp."""
+    pos = np.asarray(positions)[:-1]
+    r = returns_from_positions(prices, positions, cost_bps)[0]
+    trip = np.cumsum(np.diff(pos, prepend=0.0) > 0)
+    # the exit cost lands on the first flat bar, which still belongs to the trip just closed
+    net = np.bincount(trip, weights=r)[1:] * 1e4 if trip.size and trip[-1] else np.array([])
+    days = len(np.unique(pd.DatetimeIndex(index[1:]).normalize()))
+    daily = pd.Series(r).groupby(np.asarray(pd.DatetimeIndex(index[1:]).normalize())).sum()
+    return {"n": int(len(net)), "per_day": len(net) / max(days, 1),
+            "win_rate": float(np.mean(net > 0)) if len(net) else float("nan"),
+            "net_bps": float(np.mean(net)) if len(net) else float("nan"),
+            "gross_bps": float(np.mean(net)) + 2 * cost_bps if len(net) else float("nan"),
+            "daily_net": {str(d)[:10]: float(v) for d, v in daily.items()}}
+
+
 def _adjust_eval(P_row, pos_row, X_row, split, cost_bps):
     """Fit the residual model on [0, split], judge the adjusted rule on [split, end]."""
     g_tr = grade(P_row[: split + 1], pos_row[: split + 1], cost_bps)
@@ -97,25 +124,48 @@ def _adjust_eval(P_row, pos_row, X_row, split, cost_bps):
 
 
 def evaluate_stock(name: str, bars: pd.Series, strategy: str = "momentum", n_paths: int = 300,
-                   cost_bps: float = 1.0, seed: int = 0, source: str = "") -> dict:
-    """Run the whole pipeline for one stock and strategy. Returns a JSON-ready dict."""
+                   cost_bps: float = 1.0, seed: int = 0, source: str = "",
+                   null: str = "history") -> dict:
+    """Run the whole pipeline for one stock and strategy. Returns a JSON-ready dict.
+
+    null: "history" for no-edge paths with the stock's own volatility pattern, "gbm" for
+    plain GBM.
+    """
+    if null not in ("history", "gbm"):
+        raise ValueError("null must be 'history' or 'gbm'")
     bars = trading_hours_only(bars.dropna())
     real = bars.to_numpy(float)
     T = len(real)
     est = calibrate(bars)  # trading-hours volatility only (Brennan's choice)
-    sims = simulate_gbm(real[0], est.mu, est.sigma, T - 1, n_paths, dt=DT, seed=[seed, 1])
-    allp = np.vstack([real[None, :], sims])        # row 0 is the stock, rows 1.. are GBM
+    slots, new_day = bar_slots(bars.index)
+    sessions = sessions_from_index(bars.index)
+    hist = fit_history_model(real, slots, new_day)
+    gbm = simulate_gbm(real[0], est.mu, est.sigma, T - 1, n_paths, dt=DT, seed=[seed, 1])
+    shaped = simulate_history(hist, real[0], slots, new_day, n_paths, seed=[seed, 2])
+    sims = shaped if null == "history" else gbm
+    allp = np.vstack([real[None, :], sims])        # row 0 is the stock, rows 1.. have no edge
     split = int(TRAIN_FRAC * (T - 1))
 
-    # 3. tune every path on its own first 70%
+    # 3. choose settings for every path from its own first 70%
     grid = GRIDS[strategy]
-    pos_g = np.stack([STRATEGIES[strategy](allp, **g) for g in grid])   # (m, paths, T)
+    extra = {"sessions": sessions} if strategy in INTRADAY else {}
+    pos_g = np.stack([STRATEGIES[strategy](allp, **g, **extra) for g in grid])  # (m, paths, T)
     tr_sh = np.stack([_sharpe_bars(returns_from_positions(allp[:, : split + 1],
                                                           p[:, : split + 1], cost_bps))
                       for p in pos_g])                                    # (m, paths)
     te_sh = np.stack([_sharpe_bars(returns_from_positions(allp[:, split:], p[:, split:],
                                                           cost_bps)) for p in pos_g])
-    best = np.argmax(tr_sh, axis=0)                                       # (paths,)
+    refined = None
+    if strategy in INTRADAY:
+        runs = []
+        for row in allp:
+            m = fit_history_model(row[: split + 1], slots[: split + 1], new_day[: split + 1])
+            runs.append(refine(m, strategy, cost_bps, seed=seed))
+            if refined is None:
+                refined = {"model": m, "run": runs[0]}
+        best = np.array([x.best for x in runs])                           # (paths,)
+    else:
+        best = np.argmax(tr_sh, axis=0)
     cols = np.arange(allp.shape[0])
     pos = pos_g[best, cols]                                               # (paths, T)
     params = grid[best[0]]
@@ -126,13 +176,13 @@ def evaluate_stock(name: str, bars: pd.Series, strategy: str = "momentum", n_pat
     r = {k: float(getattr(g, k)[0]) for k in
          ("alpha_annual", "alpha_t", "beta", "rsquared", "info_ratio", "resid_ac1", "sharpe",
           "bh_sharpe", "max_drawdown", "exposure")}
-    null = lambda a: np.asarray(a)[1:]
-    sim_median = {k: float(np.nanmedian(null(getattr(g, k)))) for k in r}
-    t_null = null(g.alpha_t)
+    sim_rows = lambda a: np.asarray(a)[1:]
+    sim_median = {k: float(np.nanmedian(sim_rows(getattr(g, k)))) for k in r}
+    t_null = sim_rows(g.alpha_t)
     t_ok = t_null[np.isfinite(t_null)]
     sim_median["share_alpha_t_gt_1.96"] = float(np.mean(t_ok > 1.96)) if t_ok.size else np.nan
-    sim_median["p_beats_buy_hold"] = float(np.mean(np.nan_to_num(null(g.sharpe))
-                                                  > null(g.bh_sharpe)))
+    sim_median["p_beats_buy_hold"] = float(np.mean(np.nan_to_num(sim_rows(g.sharpe))
+                                                  > sim_rows(g.bh_sharpe)))
     pct_t = _pct(r["alpha_t"], t_null)
     label, why = _verdict(pct_t, r["alpha_annual"])
     bh_tr = _sharpe_bars(returns_from_positions(allp[:, : split + 1], np.ones((1, split + 1))
@@ -166,24 +216,37 @@ def evaluate_stock(name: str, bars: pd.Series, strategy: str = "momentum", n_pat
 
     return {
         "stock": name, "source": source, "strategy": strategy,
-        "bars": T, "start": str(bars.index[0])[:16], "end": str(bars.index[-1])[:16],
+        "bars": T, "bar_minutes": BAR_MINUTES,
+        "start": str(bars.index[0])[:16], "end": str(bars.index[-1])[:16],
         "gbm": {"mu": est.mu, "sigma": est.sigma, "mu_se": est.mu_se, "sigma_se": est.sigma_se,
                 "mu_per_bar": est.mu * DT, "sigma_per_bar": est.sigma * np.sqrt(DT)},
-        "settings": {"n_paths": n_paths, "cost_bps": cost_bps, "seed": seed,
+        "settings": {"n_paths": n_paths, "null": null, "cost_bps": cost_bps, "seed": seed,
                      "train_frac": TRAIN_FRAC},
         "tuning": {"params": params, "grid_size": len(grid), "split_time": str(bars.index[split])[:16],
                    "train_sharpe": float(best_tr[0]), "test_sharpe": float(best_te[0]),
                    "train_bh_sharpe": float(bh_tr[0]), "test_bh_sharpe": r["bh_sharpe"],
-                   "null_train_sharpe": float(np.median(null(best_tr))),
-                   "null_test_sharpe": float(np.median(null(best_te))),
-                   "train_edge_percentile": _pct(float(edge_tr[0]), null(edge_tr)),
-                   "test_edge_percentile": _pct(float(edge_te[0]), null(edge_te)),
+                   "null_train_sharpe": float(np.median(sim_rows(best_tr))),
+                   "null_test_sharpe": float(np.median(sim_rows(best_te))),
+                   "train_edge_percentile": _pct(float(edge_tr[0]), sim_rows(edge_tr)),
+                   "test_edge_percentile": _pct(float(edge_te[0]), sim_rows(edge_te)),
                    "param_counts": {", ".join(f"{k}={v}" for k, v in grid[j].items()):
-                                    int(np.sum(null(best) == j)) for j in range(len(grid))}},
+                                    int(np.sum(sim_rows(best) == j)) for j in range(len(grid))}},
+        "refine": None if refined is None else {
+            "sim_net_bps": refined["run"].sim_net_bps, "sim_t": refined["run"].sim_t,
+            "trade": refined["run"].trade,
+            "null_share_trade": float(np.mean([x.trade for x in runs[1:]])),
+            "signal": refined["model"].signal.tolist(),
+            "signal_raw": refined["model"].signal_raw.tolist(),
+            "signal_t": refined["model"].signal_t.tolist(),
+            "signal_p": refined["model"].signal_p, "shrink": refined["model"].shrink},
+        "trades": _trades(real[split:], pos_real[split:], bars.index[split:], cost_bps),
+        "volatility": {"season": hist.season.round(3).tolist(), "a": hist.a, "b": hist.b,
+                       "real": realism_stats(real, new_day), "gbm": realism_stats(gbm, new_day),
+                       "history": realism_stats(shaped, new_day)},
         "sim": sim_median,
         "real": r,
         "verdict": {"label": label, "why": why, "alpha_t_percentile": pct_t,
-                    "sharpe_diff_percentile": _pct(float(edge_te[0]), null(edge_te))},
+                    "sharpe_diff_percentile": _pct(float(edge_te[0]), sim_rows(edge_te))},
         "residuals": {
             "model": None if model is None else {
                 "names": list(model.names), "coef": model.coef.tolist(),
@@ -212,6 +275,6 @@ def evaluate_stock(name: str, bars: pd.Series, strategy: str = "momentum", n_pat
             "eq_test_original": eq_org[idx2].round(5).tolist(),
             "eq_test_adjusted": eq_adj[idx2].round(5).tolist(),
             "alpha_t_hist": _hist(t_null, np.linspace(-4, 4, 33)),
-            "sharpe_hist": _hist(np.nan_to_num(null(g.sharpe)), np.linspace(-6, 6, 25)),
+            "sharpe_hist": _hist(np.nan_to_num(sim_rows(g.sharpe)), np.linspace(-6, 6, 25)),
         },
     }

@@ -7,9 +7,11 @@ of length dt is Normal((mu - sigma^2/2) dt, sigma^2 dt), so there is no discreti
 error however coarse dt is.
 
 Conventions: mu and sigma are annualized (so they read like quoted figures, e.g. 20% vol),
-and dt is in years, defaulting to one 10-minute bar of trading time (DT). GUESS: a US session of 6.5 hours,
-so 39 bars a day and 252 * 39 = 9,828 bars a year; overnight and weekends are not
+and dt is in years, defaulting to one bar of trading time (DT). GUESS: a US session of 6.5 hours,
+so 78 five-minute bars a day and 252 * 78 = 19,656 a year; overnight and weekends are not
 simulated.
+Bars are 5 minutes unless the BAR_MINUTES environment variable says 10 when this module is
+first imported; the command-line tools set it from --bar-minutes.
 Paths come back as a (n_paths, n_steps + 1) array whose first column is S_0.
 
 Finer bars make sigma more precise (it depends on the number of returns) but not mu:
@@ -18,16 +20,24 @@ the drift estimate depends only on total calendar time observed, SE(mu) ~ sigma/
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
 
 TRADING_DAYS = 252
-BAR_MINUTES = 10
-BARS_PER_DAY = 39                            # 6.5-hour session / 10 minutes
-BARS_PER_YEAR = TRADING_DAYS * BARS_PER_DAY  # 9,828
-DT = 1 / BARS_PER_YEAR                       # one 10-minute bar, in years
+BAR_MINUTES = int(os.environ.get("BAR_MINUTES", 5))
+if BAR_MINUTES not in (5, 10):
+    raise ValueError(f"BAR_MINUTES must be 5 or 10, got {BAR_MINUTES}")
+BARS_PER_DAY = 390 // BAR_MINUTES            # 6.5-hour session: 78 five- or 39 ten-minute bars
+BARS_PER_YEAR = TRADING_DAYS * BARS_PER_DAY  # 19,656 or 9,828
+DT = 1 / BARS_PER_YEAR                       # one bar, in years
 DEFAULT_DT = DT
+
+
+def bars_for(minutes: int) -> int:
+    """How many bars span `minutes`, at least 1 (15 minutes is 2 ten-minute bars)."""
+    return max(1, round(minutes / BAR_MINUTES))
 
 
 def simulate_gbm(s0, mu, sigma, n_steps, n_paths, dt=DEFAULT_DT, seed=None,

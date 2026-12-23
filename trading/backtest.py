@@ -14,7 +14,7 @@ from .strategies import STRATEGIES, _as_paths
 
 from simulation import BARS_PER_YEAR, TRADING_DAYS  # noqa: F401  (TRADING_DAYS re-exported)
 
-# Returns are per 10-minute bar (39 a day, 252 days a year), matching simulation.DT.
+# Returns are per 5-minute bar (78 a day, 252 days a year), matching simulation.DT.
 # Pass periods=TRADING_DAYS to the metrics if you backtest daily prices instead.
 PERIODS_PER_YEAR = BARS_PER_YEAR
 

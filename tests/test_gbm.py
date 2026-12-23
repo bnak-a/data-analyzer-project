@@ -3,16 +3,16 @@
 import numpy as np
 import pytest
 
-from simulation import BARS_PER_DAY, BARS_PER_YEAR, DT, estimate_gbm, simulate_gbm
+from simulation import BAR_MINUTES, BARS_PER_DAY, BARS_PER_YEAR, DT, estimate_gbm, simulate_gbm
 
 S0, MU, SIGMA = 100.0, 0.08, 0.2
 Z_TOL = 4.0  # a correct simulator fails a 4-SE check about 1 time in 16,000
 
 
-def test_default_step_is_ten_minutes():
-    assert BARS_PER_DAY == 39 and BARS_PER_YEAR == 9828
+def test_default_step_is_one_bar():
+    assert (BAR_MINUTES, BARS_PER_DAY, BARS_PER_YEAR) in {(5, 78, 19656), (10, 39, 9828)}
     assert DT * BARS_PER_YEAR == pytest.approx(1.0)
-    # one simulated day of 10-minute bars has variance of log return sigma^2 / 252
+    # one simulated day of 5-minute bars has variance of log return sigma^2 / 252
     p = simulate_gbm(S0, MU, SIGMA, n_steps=BARS_PER_DAY, n_paths=20_000, dt=DT, seed=9)
     v = np.log(p[:, -1] / S0).var()
     assert abs(v - SIGMA**2 / 252) < Z_TOL * SIGMA**2 / 252 * np.sqrt(2 / 20_000)
@@ -81,7 +81,7 @@ def test_antithetic_pairs_and_moments():
 
 
 def test_ten_minute_bars_recover_annual_params():
-    """A month of 10-minute bars on 2000 paths: sigma tight, mu within its (wide) SE."""
+    """A month of 5-minute bars on 2000 paths: sigma tight, mu within its (wide) SE."""
     p = simulate_gbm(S0, MU, SIGMA, n_steps=21 * BARS_PER_DAY, n_paths=2000, dt=DT, seed=5)
     est = estimate_gbm(p, dt=DT)
     assert abs(est.sigma - SIGMA) < Z_TOL * est.sigma_se

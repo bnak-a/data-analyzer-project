@@ -1,18 +1,23 @@
 """Backtest strategies on simulated GBM paths and test for alpha with QR regression.
 
-Steps are 10-minute bars (39 a day). Strategy windows are in bars.
+Steps are 5-minute bars (78 a day), or 10-minute with --bar-minutes 10. Strategy windows are in bars.
 
     python backtest_cli.py                                   # defaults: 500 paths, 6 months
     python backtest_cli.py --mu 0.07 --sigma 0.2 --days 252 --paths 200 --cost-bps 1
-    python backtest_cli.py --fast 39 --slow 195 --lookback 195 --timing
+    python backtest_cli.py --fast 78 --slow 390 --lookback 390 --timing
 """
+
+from bar_size import add_bar_option, choose_bar_size
+
+choose_bar_size()  # must run before the project imports below
 
 import argparse
 
 import numpy as np
 
-from simulation import BARS_PER_DAY, DT, simulate_gbm
-from trading import STRATEGIES, alpha_regression, market_returns, performance, strategy_returns
+from simulation import BAR_MINUTES, BARS_PER_DAY, DT, simulate_gbm
+from trading import (INTRADAY, STRATEGIES, Sessions, alpha_regression, market_returns, performance,
+                     strategy_returns)
 
 
 def main(argv=None) -> int:
@@ -28,15 +33,22 @@ def main(argv=None) -> int:
     ap.add_argument("--slow", type=int, default=5 * BARS_PER_DAY, help="slow SMA, in bars")
     ap.add_argument("--lookback", type=int, default=5 * BARS_PER_DAY, help="momentum, in bars")
     ap.add_argument("--timing", action="store_true", help="add Treynor-Mazuy r_mkt^2 term")
+    add_bar_option(ap)
     a = ap.parse_args(argv)
+    if a.bar_minutes != BAR_MINUTES:
+        ap.error("--bar-minutes must be given on the command line")
 
     P = simulate_gbm(a.s0, a.mu, a.sigma, n_steps=a.days * BARS_PER_DAY,
                      n_paths=a.paths, dt=DT, seed=a.seed)
     rm = market_returns(P)
     params = {"buy_and_hold": {}, "ma_crossover": {"fast": a.fast, "slow": a.slow},
               "momentum": {"lookback": a.lookback}}
+    n = P.shape[1]
+    first = np.arange(n) // BARS_PER_DAY * BARS_PER_DAY
+    days = Sessions(first, np.arange(n) - first >= BARS_PER_DAY - 2)
+    params.update({name: {"sessions": days} for name in INTRADAY})
 
-    print(f"GBM mu={a.mu} sigma={a.sigma}, {a.paths} paths x {a.days} days ({P.shape[1] - 1} ten-minute bars), "
+    print(f"GBM mu={a.mu} sigma={a.sigma}, {a.paths} paths x {a.days} days ({P.shape[1] - 1} {BAR_MINUTES}-minute bars), "
           f"cost {a.cost_bps} bps. Values are medians across paths.\n")
     hdr = (f"{'strategy':<14}{'ann ret':>9}{'ann vol':>9}{'Sharpe':>8}{'max DD':>8}{'expos':>7}"
            f"{'alpha/yr':>10}{'alpha t':>9}{'beta':>7}{'%t>1.96':>9}{'%t<-1.96':>9}")

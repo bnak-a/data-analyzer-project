@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 data/raw/
 .DS_Store
+paper_log/
+dashboard/*_10min.*

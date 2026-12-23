@@ -26,23 +26,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from regression import fit_ols
-from simulation import BARS_PER_DAY
+from simulation import BAR_MINUTES, BARS_PER_DAY
+from trading.strategies import trailing_std
 
 FEATURES = ("vol_ratio", "move_1h", "move_1d")
-SHORT, LONG = 12, 2 * BARS_PER_DAY  # 2 hours, 2 days of 10-minute bars
-
-
-def _trailing_std(r: np.ndarray, w: int) -> np.ndarray:
-    """Std of the last w returns ending at each column (NaN before enough history)."""
-    out = np.full(r.shape, np.nan)
-    if w > r.shape[1]:
-        return out
-    c1 = np.cumsum(np.pad(r, ((0, 0), (1, 0))), axis=1)
-    c2 = np.cumsum(np.pad(r * r, ((0, 0), (1, 0))), axis=1)
-    s1, s2 = c1[:, w:] - c1[:, :-w], c2[:, w:] - c2[:, :-w]
-    var = np.maximum(s2 / w - (s1 / w) ** 2, 0) * w / (w - 1)
-    out[:, w - 1:] = np.sqrt(var)
-    return out
+HOUR = 60 // BAR_MINUTES
+SHORT, LONG = 2 * HOUR, 2 * BARS_PER_DAY  # 2 hours, 2 days
 
 
 def residual_features(prices) -> np.ndarray:
@@ -50,8 +39,8 @@ def residual_features(prices) -> np.ndarray:
     P = np.atleast_2d(np.asarray(prices, dtype=float))
     lp = np.log(P)
     r = np.diff(lp, axis=1)                      # r[:, t-1] is the return into bar t
-    sd_s = np.pad(_trailing_std(r, SHORT), ((0, 0), (1, 0)), constant_values=np.nan)
-    sd_l = np.pad(_trailing_std(r, LONG), ((0, 0), (1, 0)), constant_values=np.nan)
+    sd_s = np.pad(trailing_std(r, SHORT), ((0, 0), (1, 0)), constant_values=np.nan)
+    sd_l = np.pad(trailing_std(r, LONG), ((0, 0), (1, 0)), constant_values=np.nan)
 
     def move(k):
         m = np.full(P.shape, np.nan)
@@ -59,7 +48,7 @@ def residual_features(prices) -> np.ndarray:
         return m / (sd_l * np.sqrt(k))
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        X = np.stack([sd_s / sd_l, move(6), move(BARS_PER_DAY)], axis=2)
+        X = np.stack([sd_s / sd_l, move(HOUR), move(BARS_PER_DAY)], axis=2)
     return np.where(np.isfinite(X), X, np.nan)
 
 

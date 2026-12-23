@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Strategy effectiveness by stock</title>
-<meta name="claude:search" content="A trading strategy dashboard that grades momentum and moving-average crossover rules on each stock. Pick a stock and strategy to see its verdict, alpha from a QR regression, a price chart against simulated Geometric Brownian Motion paths, equity curves and a residual-based strategy adjustment. Similar to a quant backtest report.">
+<meta name="claude:search" content="A trading strategy dashboard that grades short-timeframe and trend rules on each stock. Pick a stock and strategy to see its verdict, alpha from a QR regression, a price chart against simulated Geometric Brownian Motion paths, equity curves and a residual-based strategy adjustment. Similar to a quant backtest report.">
 <style>
 .viz-root{color-scheme:light;--surface-0:#f6f6f4;--surface-1:#ffffff;--border:#e3e3e0;--grid:#ececea;
  --text-primary:#191919;--text-secondary:#666666;--series-1:#257de0;--series-2:#f47230;--series-3:#00b894;
@@ -59,7 +59,7 @@ footer{color:var(--text-secondary);font-size:12px;margin-top:20px}
 <body>
 <div class="viz-root"><div class="wrap">
 <h1>Strategy effectiveness by stock</h1>
-<p class="sub">Each stock's 10-minute bars are fitted with Geometric Brownian Motion. The strategy's settings are tuned on the first 70% of the bars and graded by QR regression on the last 30%, which it never saw. Every simulated GBM path goes through the same tuning and grading. Those paths have no edge by construction, so they show what luck looks like, and the stock is ranked against them.</p>
+<p class="sub">Each stock's <span id="barsize">5</span>-minute bars are fitted with Geometric Brownian Motion shaped by the stock's own history: busy opens and closes, calm and wild spells, fat tails. The strategy's settings come from the first 70% of the bars and are graded by QR regression on the last 30%, which it never saw. Every simulated path goes through the same steps. Those paths have no edge by construction, so they show what luck looks like, and the stock is ranked against them.</p>
 <div class="filters">
  <label>Stock<select id="stock"></select></label>
  <label>Strategy<select id="strategy"></select></label>
@@ -78,6 +78,11 @@ footer{color:var(--text-secondary);font-size:12px;margin-top:20px}
  <div class="card"><h2>What predicts the residuals?</h2><p class="note">Residuals regressed on conditions known at each bar, on the first part of the history.</p><div id="t_resid"></div></div>
  <div class="card"><h2>Model and tuning</h2><div id="t_model"></div></div>
 </div>
+<div class="grid2">
+ <div class="card"><h2>Trades and refinement</h2><p class="note">What the rule did on unseen bars, and what the simulations expected.</p><div id="t_refine"></div></div>
+ <div class="card"><h2>How the simulated paths follow the stock</h2><p class="note">Volatility by time of day, relative to the stock's average.</p><div id="c_season"></div><div id="t_vol"></div></div>
+</div>
+<div class="card full" id="loop" hidden><h2>Refining the rules on many stocks</h2><p class="note" id="loop_note"></p><div id="t_loop"></div></div>
 <footer id="foot"></footer>
 </div></div>
 <div class="tip" id="tip"></div>
@@ -87,6 +92,7 @@ const $ = id => document.getElementById(id);
 const css = v => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(v).trim();
 const fmtPct = (x, d=1) => isFinite(x) ? (100*x).toFixed(d)+'%' : 'n/a';
 const fmt = (x, d=2) => isFinite(x) ? (+x).toFixed(d) : 'n/a';
+const num = x => x==null?NaN:x;
 const NS = 'http://www.w3.org/2000/svg';
 const tip = $('tip');
 function el(tag, attrs, parent){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e}
@@ -141,15 +147,16 @@ function histChart(host, {hist, marker, markerName, xlabel}){
 
 const stocks=[...new Set(DATA.reports.map(r=>r.stock))];
 const strategies=[...new Set(DATA.reports.map(r=>r.strategy))];
-const NICE={momentum:'Momentum',ma_crossover:'MA crossover'};
+const NICE={momentum:'Momentum',ma_crossover:'MA crossover',reversion:'Reversion (buy sharp drops)',breakout:'Breakout (buy sharp rises)'};
 $('stock').innerHTML=stocks.map(s=>`<option>${s}</option>`).join('');
 $('strategy').innerHTML=strategies.map(s=>`<option value="${s}">${NICE[s]||s}</option>`).join('');
 $('stock').onchange=$('strategy').onchange=render;
 
 function render(){
   const R=DATA.reports.find(r=>r.stock==$('stock').value&&r.strategy==$('strategy').value);if(!R)return;
+  const BM=R.bar_minutes||5;$('barsize').textContent=BM;
   const C=R.charts,re=R.real,v=R.verdict,rs=R.residuals,sm=R.sim;
-  $('src').textContent=`${R.source} · ${R.start} to ${R.end} · ${R.bars} ten-minute bars`;
+  $('src').textContent=`${R.source} · ${R.start} to ${R.end} · ${R.bars} ${BM}-minute bars`;
   const vcol={Effective:'--good','Weak evidence':'--warn','No edge':'--neutral',Harmful:'--bad'}[v.label];
   const params=Object.entries(R.tuning.params).map(([k,x])=>`${k}=${x}`).join(', ');
   $('tiles').innerHTML=`
@@ -164,7 +171,7 @@ function render(){
     series:[{name:'Median sim',values:C.fan.p50,color:css('--text-secondary'),dash:'4 3'},{name:R.stock,values:C.real,color:css('--series-2')}],
     legendItems:[{name:R.stock+' (real)',color:css('--series-2')},{name:'Median simulated',color:css('--text-secondary')},{name:'50% band',color:css('--band-2'),box:1},{name:'90% band',color:css('--band-1'),box:1}]});
   lineChart($('c_eq'),{x:C.times,yfmt:v=>'$'+fmt(v,3),
-    vline:C.split_index,series:[{name:'Buy & hold',values:C.eq_buy_hold,color:css('--series-1')},{name:NICE[R.strategy]||R.strategy,values:C.eq_strategy,color:css('--series-2')}],
+    vline:C.split_index,series:[{name:'Buy & hold',values:C.eq_buy_hold,color:css('--series-1')},{name:(NICE[R.strategy]||R.strategy).split(' (')[0],values:C.eq_strategy,color:css('--series-2')}],
     legendItems:[{name:'Buy & hold',color:css('--series-1')},{name:NICE[R.strategy]||R.strategy,color:css('--series-2')}]});
   histChart($('c_hist'),{hist:C.alpha_t_hist,marker:re.alpha_t,markerName:R.stock,xlabel:'alpha t-statistic (simulated paths)'});
   $('c_hist').insertAdjacentHTML('beforeend',`<details><summary>Table view</summary>${table(['Unseen bars','No-edge paths (median)',R.stock],[
@@ -190,16 +197,30 @@ function render(){
   $('t_resid').innerHTML = M ? table(['Condition','Coefficient (bp/bar)','t'],M.names.map((n,i)=>[LBL[n]||n,fmt(M.coef[i]*1e4,3),fmt(M.t[i])]))
     +`<p class="note" style="margin-top:8px">F-test p = ${fmt(M.f_pvalue,3)} on ${M.n_obs} invested bars. ${M.significant?'Significant: the strategy was adjusted.':'Not significant: no adjustment.'}</p>` : '<p class="note">Too few invested bars to fit.</p>';
   const g=R.gbm,t=R.tuning;
-  $('t_model').innerHTML=table(['GBM fit','Annualized','Per 10-minute bar'],[
+  $('t_model').innerHTML=table(['GBM fit','Annualized',`Per ${BM}-minute bar`],[
     ['Drift mu',`${fmtPct(g.mu)} ± ${fmtPct(g.mu_se)}`,`${fmt(g.mu_per_bar*1e4,3)} bp`],['Volatility sigma',`${fmtPct(g.sigma)} ± ${fmtPct(g.sigma_se)}`,`${fmt(g.sigma_per_bar*1e4,2)} bp`]])
-   +'<div style="height:10px"></div>'+table(['Tuning (best Sharpe on first 70%)',R.stock,'No-edge paths (median)'],[
+   +'<div style="height:10px"></div>'+table(['Settings (chosen from first 70%)',R.stock,'No-edge paths (median)'],[
     ['Chosen settings',params,''],['Settings searched',t.grid_size,t.grid_size],['Sharpe, tuning bars',fmt(t.train_sharpe),fmt(t.null_train_sharpe)],
     ['Sharpe, unseen bars',fmt(t.test_sharpe),fmt(t.null_test_sharpe)],['Buy & hold, unseen bars',fmt(t.test_bh_sharpe),''],
     ['Edge vs buy & hold, tuning bars',`${fmt(t.train_edge_percentile,0)}th pct`,''],['Edge vs buy & hold, unseen bars',`${fmt(t.test_edge_percentile,0)}th pct`,'']])
    +`<p class="note" style="margin-top:8px">Tuned from bars up to ${t.split_time}. A high percentile on tuning bars but not on unseen bars means the tuning fit noise.</p>`;
+  const F=R.refine,V=R.volatility,TR=R.trades;
+  $('t_refine').innerHTML=table(['Unseen bars','',''],[['Trades',TR.n,`${fmt(TR.per_day,1)} per day`],['Trades that made money',fmtPct(num(TR.win_rate),0),''],['Average per trade after costs',`${fmt(num(TR.net_bps),1)} bp`,`${fmt(num(TR.gross_bps),1)} bp before costs`]])
+   +(F?'<div style="height:10px"></div>'+table(['Short-term pattern in the tuning bars','Coefficient','t'],[`Last ${BM} min`,'Last 30 min','Last hour'].map((n,i)=>[n,fmt(F.signal_raw[i],3),fmt(F.signal_t[i])]))
+   +`<p class="note" style="margin-top:8px">F-test p = ${fmt(F.signal_p,2)}, so ${fmtPct(F.shrink,0)} of the pattern was carried into the simulated paths. On those paths the best settings made ${fmt(F.sim_net_bps,1)} bp per trade after costs (t = ${fmt(F.sim_t,1)}). ${F.trade?'Simulations expect a profit.':'Simulations do not expect a profit, so the honest call is not to trade it.'}</p>`:'<p class="note" style="margin-top:8px">This rule was tuned directly on the real bars, not on simulated paths.</p>');
+  $('t_vol').innerHTML=table(['Return pattern',R.stock,'History-shaped GBM','Plain GBM'],[['Fat tails (kurtosis, normal = 3)',fmt(V.real.kurtosis,1),fmt(V.history.kurtosis,1),fmt(V.gbm.kurtosis,1)],['Volatility clustering (0 = none)',fmt(V.real.abs_ac),fmt(V.history.abs_ac),fmt(V.gbm.abs_ac)]]);
+  lineChart($('c_season'),{x:V.season.map((_,i)=>{const m=570+BM*(i+1);return `${Math.floor(m/60)}:${String(m%60).padStart(2,'0')}`}),yfmt:v=>fmt(v,1)+'x',series:[{name:'Volatility',values:V.season,color:css('--series-1')}]});
   $('foot').textContent=`${R.settings.n_paths} simulated paths per set · cost ${R.settings.cost_bps} bp per unit traded · settings and residual model fit on first ${R.settings.train_frac*100}% of history · generated ${DATA.generated}. Stocks named SIM-… are synthetic series, not real market data.`;
 }
-render();
+function renderLoop(){
+  const L=DATA.improvement;if(!L)return;$('loop').hidden=false;
+  const V={'makes money':'Makes money','ruled out':'Ruled out','too few trades':'Can&#39;t tell yet'};
+  $('loop_note').textContent=`Each rule was refined on simulated paths or on the learning period, then checked on real prices it had not seen (${Object.entries(L.dates).map(([s,d])=>`${s} bars: ${d[2]} to ${d[3]}`).join('; ')}). Profit is per trade, after costs, beyond the market's move; 1 bp = 0.01%. "Ruled out" means enough trades to exclude an edge of ${L.target_bps} bp; "Can't tell yet" means too few.`;
+  const seen=new Set(),rows=L.versions.filter(r=>{const k=r.scale+r.variant+r.text;return seen.has(k)?false:seen.add(k)}).sort((a,b)=>(a.scale>b.scale)-(a.scale<b.scale));  // the same rule can be reached twice
+  $('t_loop').innerHTML='<div style="overflow-x:auto">'+table(['Rule','Bars','Refined on','Real trades','Profit per trade','t','Result'],rows.map(r=>[
+    r.text+(r.variant=='relative'?' (stock against the market)':''),r.scale.replace('-','\u2011'),r.source=='simulated'?'simulation':'history',r.check.n.toLocaleString(),`${fmt(r.check.mean,1)} bp`,fmt(r.check.t,1),V[r.check.verdict]]))+'</div>';
+}
+render();renderLoop();
 </script>
 </body>
 </html>
