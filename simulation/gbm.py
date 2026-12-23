@@ -7,8 +7,8 @@ of length dt is Normal((mu - sigma^2/2) dt, sigma^2 dt), so there is no discreti
 error however coarse dt is.
 
 Conventions: mu and sigma are annualized (so they read like quoted figures, e.g. 20% vol),
-and dt is in years, defaulting to one 10-minute bar of trading time (DT). GUESS: a US session of 6.5 hours,
-so 39 bars a day and 252 * 39 = 9,828 bars a year; overnight and weekends are not
+and dt is in years, defaulting to one 5-minute bar of trading time (DT). GUESS: a US session of 6.5 hours,
+so 78 bars a day and 252 * 78 = 19,656 bars a year; overnight and weekends are not
 simulated.
 Paths come back as a (n_paths, n_steps + 1) array whose first column is S_0.
 
@@ -23,10 +23,10 @@ from dataclasses import dataclass
 import numpy as np
 
 TRADING_DAYS = 252
-BAR_MINUTES = 10
-BARS_PER_DAY = 39                            # 6.5-hour session / 10 minutes
-BARS_PER_YEAR = TRADING_DAYS * BARS_PER_DAY  # 9,828
-DT = 1 / BARS_PER_YEAR                       # one 10-minute bar, in years
+BAR_MINUTES = 5
+BARS_PER_DAY = 78                            # 6.5-hour session / 5 minutes
+BARS_PER_YEAR = TRADING_DAYS * BARS_PER_DAY  # 19,656
+DT = 1 / BARS_PER_YEAR                       # one 5-minute bar, in years
 DEFAULT_DT = DT
 
 

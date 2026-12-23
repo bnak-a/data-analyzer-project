@@ -4,7 +4,7 @@ import pytest
 from simulation import BARS_PER_YEAR, DT, simulate_gbm
 from trading.tune import buy_and_hold, param_grid, sharpe, tune
 
-T, N = 252, 200  # T in 10-minute bars
+T, N = 252, 200  # T in 5-minute bars
 
 
 def _paths(seed, n=N, mu=0.08, sigma=0.2):

@@ -76,7 +76,7 @@ def test_metrics_per_path():
     assert s.shape == (2,) and np.isnan(s[1])
 
 
-@pytest.mark.parametrize("dt, periods", [(DT, None), (1 / 252, 252)], ids=["10min", "daily"])
+@pytest.mark.parametrize("dt, periods", [(DT, None), (1 / 252, 252)], ids=["5min", "daily"])
 def test_sharpe_matches_gbm_theory(dt, periods):
     """Buy and hold Sharpe ~ mu / sigma = 0.35 on average across paths (simple-return drift)."""
     P = simulate_gbm(100.0, 0.07, 0.2, n_steps=504, n_paths=400, dt=dt, seed=11)

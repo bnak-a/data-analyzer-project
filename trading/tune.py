@@ -44,7 +44,7 @@ Metric = Callable[[np.ndarray], np.ndarray]
 def sharpe(returns: np.ndarray, periods: int = BARS_PER_YEAR) -> np.ndarray:
     """Annualized Sharpe per path, from trading.backtest, with never-invested paths as 0.
 
-    Returns are per 10-minute bar by default, so annualized with BARS_PER_YEAR.
+    Returns are per 5-minute bar by default, so annualized with BARS_PER_YEAR.
 
     backtest.sharpe gives NaN when a path has zero volatility (the strategy stayed flat).
     Scoring that as 0 rather than dropping it keeps "sat out the whole time" counted as

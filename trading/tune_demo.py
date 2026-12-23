@@ -1,6 +1,6 @@
 """Tune MA-crossover windows and momentum lookback on GBM paths, score on fresh paths.
 
-Prices are 10-minute bars (39 per trading day), so every window below is in bars.
+Prices are 5-minute bars (78 per trading day), so every window below is in bars.
 
 Run from the project folder:  python -m trading.tune_demo
 
@@ -18,7 +18,7 @@ MU, SIGMA = 0.08, 0.20      # [guess] annual drift and volatility, roughly a bro
 DAYS = 126                  # [guess] six months of trading days per path
 N_PATHS = 500               # per set
 COST_BPS = 5.0              # [guess] cost per unit of turnover
-D = BARS_PER_DAY            # 39 bars = 1 trading day
+D = BARS_PER_DAY            # 78 bars = 1 trading day
 TRAIN_SEED, TEST_SEED = 1, 2
 
 
@@ -31,12 +31,12 @@ def main() -> None:
         "MA crossover": (
             "ma_crossover",
             # [guess] from ~1 hour up to 20 days
-            param_grid(fast=[6, 13, D, 2 * D, 5 * D], slow=[D, 2 * D, 5 * D, 10 * D, 20 * D],
+            param_grid(fast=[12, 26, D, 2 * D, 5 * D], slow=[D, 2 * D, 5 * D, 10 * D, 20 * D],
                        constraint=lambda fast, slow: fast < slow),
         ),
         "Momentum": ("momentum", param_grid(lookback=[6, 13, D, 2 * D, 5 * D, 10 * D, 20 * D, 40 * D])),
     }
-    print(f"GBM mu={MU:.0%} sigma={SIGMA:.0%}, {DAYS} days of 10-minute bars, "
+    print(f"GBM mu={MU:.0%} sigma={SIGMA:.0%}, {DAYS} days of 5-minute bars, "
           f"{N_PATHS} train + {N_PATHS} test paths, cost {COST_BPS:g} bps\n")
     for title, (name, grid) in runs.items():
         strat = partial(strategy_returns, strategy=name, cost_bps=COST_BPS)

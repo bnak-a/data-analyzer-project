@@ -5,15 +5,16 @@ run a trading strategy on the real history and on many simulated GBM paths, grad
 strategy with a QR-decomposition regression and its residuals, try to improve the strategy
 from those residuals, and show how effective it is on that stock in a dashboard.
 
-Everything runs on **10-minute bars** of regular trading hours (39 bars a day, 252 days a
-year, so one bar is `dt = 1/9828` of a year).
+Everything runs on **5-minute bars** of regular trading hours (78 bars a day, 252 days a
+year, so one bar is `dt = 1/19656` of a year). Sections 2 to 6 below describe the first version,
+which used 10-minute bars; section 7 covers what changed.
 
 ```
-stock prices ──► 10-min bars ──► calibrate GBM (mu, sigma, trading hours only)
+stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day, clustering, fat tails)
                                          │
               ┌──────────────────────────┴───────────────────────────┐
               ▼                                                      ▼
-   real history                                         300 GBM paths, same length
+   real history                                         300 no-edge GBM paths, same length
    tune on first 70%  ◄──── same procedure on both ────►  tune on first 70%
    grade last 30% with QR                                grade last 30% with QR
    residual model → adjust?                              residual model → adjust?
@@ -29,13 +30,14 @@ stock prices ──► 10-min bars ──► calibrate GBM (mu, sigma, trading h
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 125 tests, ~5 s
+python -m pytest -q                                   # 142 tests, ~7 s
 
 python dashboard_cli.py --demo                        # synthetic SIM-* series, no internet
 python dashboard_cli.py --ticker AAPL NVDA SPY TSLA   # last ~60 days from Yahoo Finance
 python dashboard_cli.py --csv prices.csv:XYZ          # your own file (Datetime, Close)
 # then open dashboard/index.html in a browser
 
+python paper_trade.py --ticker AAPL                   # pretend money on live prices
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
 python -m trading.tune_demo                           # tune on GBM paths, score on fresh ones
 python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo   # original toolkit
@@ -46,10 +48,11 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | Folder / file | What it does |
 |---|---|
 | `regression/` | The original QR least-squares toolkit (the math engine for everything else) |
-| `simulation/` | GBM simulator and stock calibration from real 10-minute bars |
-| `trading/` | Strategies, backtester, QR alpha regression, parameter tuning |
+| `simulation/` | GBM simulator, history-shaped GBM, stock calibration from real 5-minute bars |
+| `trading/` | Strategies, backtester, QR alpha regression, tuning, refinement on simulated paths |
 | `analysis/` | Per-stock pipeline: calibrate → simulate → tune → grade → adjust |
 | `dashboard/` | `template.html` (source), `index.html` + `results.json` (generated) |
+| `paper_trade.py` | Trades pretend money on live 5-minute prices |
 | `cli.py` | Regression CLI on any CSV |
 | `backtest_cli.py` | Strategy backtest + alpha test on GBM paths |
 | `dashboard_cli.py` | Builds the per-stock dashboard |
@@ -148,41 +151,86 @@ autocorrelation, trend rules should help) and `SIM-REVERT` (mean reversion, tren
 should hurt) series for checking the pipeline without market data. They are labeled `SIM-`
 so they are never mistaken for real stocks.
 
-## Latest results (generated 2026-12-20, 2026-09-25 → 2026-12-18, 300 paths, 1 bp cost)
+### 7. Five-minute bars, history-shaped paths, short-timeframe rules (2026-12-22)
 
-| Stock | Strategy | GBM sigma (trading hrs) | Test Sharpe | Buy & hold test Sharpe | Alpha t | Percentile vs GBM | Verdict |
-|---|---|---|---|---|---|---|---|
-| AAPL | momentum | 0.17 | 2.97 | -0.60 | 1.01 | 96 | Effective |
-| AAPL | MA crossover | 0.17 | 0.93 | -0.60 | 0.46 | 79 | No edge |
-| NVDA | momentum | 0.39 | 6.03 | 3.32 | 1.40 | 96 | Effective |
-| NVDA | MA crossover | 0.39 | 6.38 | 3.32 | 1.48 | 96 | Effective |
-| SPY | momentum | 0.13 | 8.30 | 2.13 | 2.46 | 100 | Effective |
-| SPY | MA crossover | 0.13 | 8.80 | 2.13 | 2.57 | 99.7 | Effective |
-| TSLA | momentum | 0.32 | 5.08 | 3.34 | 1.05 | 93 | Weak evidence |
-| TSLA | MA crossover | 0.32 | 4.36 | 3.34 | 0.77 | 83 | Weak evidence |
+Everything moved from 10-minute to 5-minute bars (78 a day), and four things were added:
 
-The residual-based adjustment was not triggered for any of these (residual regressions were
-not significant), so the adjusted and unadjusted results are identical.
+- **History-shaped GBM** (`simulation/history.py`). Same GBM step, but volatility follows the
+  stock's own time-of-day pattern and clusters (GARCH(1,1)), and shocks are resampled from the
+  stock's own, so tails are fat. Medians over 12 stocks:
 
-**Read these with caution.** The test window is only ~17 trading days, and the GBM null is
-probably too easy to beat (see open issues), so "Effective" here is likely optimistic.
+  | | Real | Plain GBM | History-shaped GBM |
+  |---|---|---|---|
+  | Kurtosis (normal = 3) | 8.9 | 3.0 | 11.0 |
+  | Volatility clustering (avg autocorrelation of abs. return, 5 to 60 min) | 0.19 | 0.00 | 0.18 |
+
+  These are now the default no-edge paths for every strategy (`--null gbm` restores plain GBM).
+- **Two short-timeframe rules** (`trading/strategies.py`): `reversion` buys a sharp drop and
+  `breakout` buys a sharp rise over the last 15 to 60 minutes, hold 15 minutes to 2 hours, and
+  are in cash from 15:55 every day. "Sharp" is measured against the last day's volatility.
+- **Refinement on simulated paths** (`trading/refine.py`). A QR regression of each standardized
+  return on the last 5, 30 and 60 minutes measures short-term predictability in the first 70%
+  of the history, shrunk toward zero when it looks like noise. Paths carrying that pattern are
+  simulated, 48 settings are compared on them after costs, and the winner is re-measured on
+  fresh paths. If it does not clear its costs there, the tool says not to trade it. Every
+  no-edge path goes through the same refit and refinement; about 2% are wrongly approved.
+- **Pretend-money trader** (`paper_trade.py`, `analysis/paper.py`). See below.
+
+**Why simulation alone cannot find an edge:** in any GBM without a planted pattern, returns are
+independent, so every timing rule loses its costs. The refinement can only exploit what the
+history contains. On the synthetic `SIM-TREND` and `SIM-REVERT` series, which do contain a
+pattern, it approves the right rule and rejects the wrong one.
+
+## Trading pretend money on live prices
+
+```bash
+python paper_trade.py --ticker AAPL NVDA        # during market hours, 9:30 to 16:00 New York
+python paper_trade.py --ticker AAPL --replay 5  # practice on the last 5 days, any time
+python paper_trade.py --report                  # results so far
+```
+
+It fits and refines the strategy at the start of each run, then decides at every completed
+5-minute bar and fills at the first price it sees after that bar. Accounts carry over between
+runs in `paper_log/` (not committed). There is no broker connection and it cannot place a real
+order. It trades even when the simulations advise against it, because the point is to test the
+strategy's accuracy on prices nobody has seen yet.
+
+## Latest results (generated 2026-12-22, 2026-09-29 to 2026-12-22, 200 paths, 1 bp cost)
+
+Unseen bars (last 30%, 19 trading days), 12 stocks together: AAPL, NVDA, SPY, TSLA, QQQ, MSFT,
+AMZN, META, GOOGL, AMD, JPM, IWM.
+
+| Strategy | Trades | Made money | Average per trade after costs | t of daily average | Verdicts |
+|---|---|---|---|---|---|
+| reversion | 176 | 51% | -10.9 bp | -0.73 | 11 No edge, 1 Harmful |
+| breakout | 119 | 45% | -10.8 bp | -0.66 | 10 No edge, 2 Weak evidence |
+| momentum | 417 | 31% | +3.0 bp | +0.32 | 7 No edge, 3 Weak evidence, 2 Effective |
+| MA crossover | 158 | 36% | +6.9 bp | +0.25 | 5 No edge, 5 Weak evidence, 2 Effective |
+
+**No strategy shows an edge.** The simulations approved neither short-timeframe rule on any of
+the 12 stocks, and the unseen bars agree: they lost money on average, though by less than noise
+could explain. The few "Effective" labels are among 48 tests, where 2 or 3 are expected by
+chance. NVDA, rated "Effective" on 10-minute bars against plain GBM on 2026-12-20, is now "No
+edge" (the bars, dates and no-edge paths all changed).
+
+19 days is short. These results rule out a large edge, not a small one.
 
 ## Open issues and guesses to revisit
 
-- **GBM null has no volatility clustering or fat tails.** Real intraday returns do, which
-  likely lets real stocks look "Effective" too often. Proposed fix: a block-bootstrap null
-  (resample blocks of the stock's own returns) alongside or instead of GBM.
+- **Little unseen data.** 19 trading days per stock. Yahoo keeps only ~60 days of 5-minute bars;
+  paper trading adds genuinely new days, and a longer 5-minute history needs a paid source.
+- **Backtest fills are slightly generous.** It trades at the same closing price that triggered
+  the signal. The paper trader fills afterwards.
 - **Classical t-stats over-reject slightly** because residuals are heteroskedastic.
   Robust (HC/Newey-West) standard errors are not added yet.
 - **Drift is unidentifiable** from ~60 days of data; only sigma is precisely estimated.
   Longer history needs a data source beyond Yahoo's 60-day intraday limit.
-- Guesses that are placeholders: 6.5-hour session (39 bars/day); long/flat positions only;
+- Guesses that are placeholders: 6.5-hour session (78 bars/day); long/flat positions only;
   70/30 tune/grade split; strategy grids (`analysis/pipeline.py: GRIDS`); verdict thresholds
   95/80/5; residual adjustment rule (F p < 0.05, go flat when predicted residual is
-  below average); 1 bp cost in the dashboard, 5 bps in the tune demo; Sharpe as the tuning
+  below average); 1 bp cost in the dashboard and paper trader, 5 bps in the tune demo; the refinement grid, signal windows and approval rule
+  (`trading/refine.py`, `simulation/history.py`); Sharpe as the tuning
   objective.
-- `dashboard_cli.py --ticker` help text says it needs yfinance; it actually uses only the
-  standard library.
 
 ## Continuing in Claude Code (VS Code)
 
@@ -190,4 +238,4 @@ probably too easy to beat (see open issues), so "Effective" here is likely optim
 2. Create the venv and `pip install -r requirements.txt` (see Quick start), run the tests.
 3. Open Claude Code in VS Code. It reads `CLAUDE.md`, which points it at this README for
    the full context. A good first prompt: *"Read README.md and the open issues, then let's
-   add the block-bootstrap null."*
+   add robust standard errors."*

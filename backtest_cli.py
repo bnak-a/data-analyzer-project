@@ -1,10 +1,10 @@
 """Backtest strategies on simulated GBM paths and test for alpha with QR regression.
 
-Steps are 10-minute bars (39 a day). Strategy windows are in bars.
+Steps are 5-minute bars (78 a day). Strategy windows are in bars.
 
     python backtest_cli.py                                   # defaults: 500 paths, 6 months
     python backtest_cli.py --mu 0.07 --sigma 0.2 --days 252 --paths 200 --cost-bps 1
-    python backtest_cli.py --fast 39 --slow 195 --lookback 195 --timing
+    python backtest_cli.py --fast 78 --slow 390 --lookback 390 --timing
 """
 
 import argparse
@@ -12,7 +12,8 @@ import argparse
 import numpy as np
 
 from simulation import BARS_PER_DAY, DT, simulate_gbm
-from trading import STRATEGIES, alpha_regression, market_returns, performance, strategy_returns
+from trading import (INTRADAY, STRATEGIES, Sessions, alpha_regression, market_returns, performance,
+                     strategy_returns)
 
 
 def main(argv=None) -> int:
@@ -35,8 +36,12 @@ def main(argv=None) -> int:
     rm = market_returns(P)
     params = {"buy_and_hold": {}, "ma_crossover": {"fast": a.fast, "slow": a.slow},
               "momentum": {"lookback": a.lookback}}
+    n = P.shape[1]
+    first = np.arange(n) // BARS_PER_DAY * BARS_PER_DAY
+    days = Sessions(first, np.arange(n) - first >= BARS_PER_DAY - 2)
+    params.update({name: {"sessions": days} for name in INTRADAY})
 
-    print(f"GBM mu={a.mu} sigma={a.sigma}, {a.paths} paths x {a.days} days ({P.shape[1] - 1} ten-minute bars), "
+    print(f"GBM mu={a.mu} sigma={a.sigma}, {a.paths} paths x {a.days} days ({P.shape[1] - 1} five-minute bars), "
           f"cost {a.cost_bps} bps. Values are medians across paths.\n")
     hdr = (f"{'strategy':<14}{'ann ret':>9}{'ann vol':>9}{'Sharpe':>8}{'max DD':>8}{'expos':>7}"
            f"{'alpha/yr':>10}{'alpha t':>9}{'beta':>7}{'%t>1.96':>9}{'%t<-1.96':>9}")

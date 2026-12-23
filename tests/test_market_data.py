@@ -13,7 +13,7 @@ def _fake_stock(gap_sigma=0.0, seed=0):
     """5-minute closes for DAYS sessions (9:35-16:00), GBM within a day, an optional
     random overnight jump between days."""
     rng = np.random.default_rng(seed)
-    p5 = simulate_gbm(100.0, MU, SIGMA, n_steps=DAYS * 2 * BARS_PER_DAY, n_paths=1,
+    p5 = simulate_gbm(100.0, MU, SIGMA, n_steps=DAYS * BARS_PER_DAY, n_paths=1,
                       dt=1 / (252 * 78), seed=seed)[0, 1:].reshape(DAYS, 78)
     jumps = np.exp(np.cumsum(rng.normal(0, gap_sigma, DAYS)))
     p5 = p5 * jumps[:, None]
@@ -23,11 +23,11 @@ def _fake_stock(gap_sigma=0.0, seed=0):
     return pd.Series(p5.ravel(), index=pd.DatetimeIndex(times), name="Close")
 
 
-def test_to_bars_gives_39_ten_minute_bars_a_day():
+def test_to_bars_gives_78_five_minute_bars_a_day():
     bars = to_bars(_fake_stock())
     counts = bars.groupby(bars.index.normalize()).size()
     assert (counts == BARS_PER_DAY).all()
-    assert (bars.index.minute % 10 == 0).all()
+    assert (bars.index.minute % 5 == 0).all()
 
 
 def test_calibrate_recovers_sigma():
@@ -65,7 +65,7 @@ def test_fetch_prices_parses_yahoo_chart(monkeypatch):
     ts = [t0 + 300 * i for i in range(78)] + [t0 + 300 * 78]  # last = 16:00 start
     body = {"chart": {"error": None, "result": [{
         "meta": {"exchangeTimezoneName": "America/New_York",
-                 "currentTradingPeriod": {"regular": {"end": t0 + 6.5 * 3600}}},
+                 "currentTradingPeriod": {"regular": {"start": t0, "end": t0 + 6.5 * 3600}}},
         "timestamp": ts,
         "indicators": {"quote": [{"close": [100.0 + i for i in range(79)]}]}}]}}
     monkeypatch.setattr(urllib.request, "urlopen",
