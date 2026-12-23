@@ -1,4 +1,36 @@
-# Data Analyzer Project: grading trading strategies with QR regression and GBM
+# Data Analyzer Project: does your trading strategy work?
+
+**Pick a stock, choose your rules, and get a verdict:** works, doesn't work, or not enough
+trades to tell.
+
+```bash
+python app.py     # opens the page in your browser
+```
+
+It runs your rules on real past prices and on 1,000 simulated price histories (Geometric
+Brownian Motion shaped by the stock) where only luck is possible, grades them with QR
+regression, and uses the residuals to show where the strategy loses money. See
+[Test your own strategy](#test-your-own-strategy). The rest of this file is the project log.
+
+## Where the project stands (2026-12-23)
+
+- **The direction changed on 2026-12-23**, from finding a winning short-term strategy to a tool
+  that tests strategies people enter themselves. Reasons: beating trading costs in minutes is
+  something professional firms struggle with, success would partly be luck, and an honest test
+  is useful whatever the answer is. The original vision still holds: choose a stock, fit GBM,
+  simulate, grade with QR and residuals, adjust, and show it in a dashboard.
+- **What the search found:** no strategy beat its costs. That covers 22 different
+  short-timeframe rules on ~420 stocks and 15 once-a-day ideas on 417 stocks. The real patterns
+  (5-minute moves partly reverse) are smaller than the cost of trading them. Its exam days were
+  never used by the search. Running the tester on recent prices does look at them.
+- **Brennan's choices:** pretend money only, never real orders; 5-minute bars by default with
+  10-minute as an option; settings come from the first 70% of the history and are checked on
+  the last 30%; choose rules in a form first, plain-English input later.
+- **Next:** plain-English strategies, testing one strategy on several stocks at once (more
+  trades, so fewer "can't tell" answers), CSV files in the page, volume conditions, and sending
+  a strategy from the page to the pretend-money trader.
+
+## How it works underneath
 
 Pick a stock (or any price series that Geometric Brownian Motion can model), fit GBM to it,
 run a trading strategy on the real history and on many simulated GBM paths, grade the
@@ -30,7 +62,9 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 159 tests, ~40 s
+python -m pytest -q                                   # 215 tests, ~40 s
+
+python app.py                                         # test your own strategy in the browser
 
 python dashboard_cli.py --demo                        # synthetic SIM-* series, no internet
 python dashboard_cli.py --ticker AAPL NVDA SPY TSLA   # last ~60 days from Yahoo Finance
@@ -57,6 +91,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `trading/` | Strategies, backtester, QR alpha regression, tuning, refinement on simulated paths |
 | `analysis/` | Per-stock pipeline: calibrate → simulate → tune → grade → adjust |
 | `dashboard/` | `template.html` (source), `index.html` + `results.json` (generated) |
+| `app.py` | The strategy tester: a page on your own computer (`dashboard/app.html`) |
 | `improve_cli.py` | Refines the short-timeframe rules in rounds on ~400 stocks |
 | `daytime_cli.py` | Tests a dozen once-a-day strategies on ~3 years of prices |
 | `paper_trade.py` | Trades pretend money on live 5-minute prices |
@@ -234,6 +269,45 @@ hourly history can judge them instead of 60 days.
 - **Luck of the best.** The best of a dozen ideas looks good by chance. All steps are repeated
   on 200 markets with no edge to see how good. Only an idea that beats that earns the exam.
 - The tests plant an edge and check that it is found, and check that no score uses later prices.
+
+## Test your own strategy
+
+`python app.py` starts a small server that only this computer can reach and opens the page.
+It needs nothing beyond `requirements.txt`. Stop it with Ctrl+C.
+
+**Rules.** Buy or short when all your conditions hold: a price move, price against its average,
+two averages, a new high or low, RSI, price swings, or time of day. Close after a set time, at a
+profit or loss, when another condition holds, or before the market closes, whichever is first.
+Prices can be 5-minute, 10-minute (60 days), hourly (~3 years) or daily (20 years, with
+dividends). `SIM-REVERT`, `SIM-TREND` and `SIM-GBM` are practice stocks that work offline.
+
+**How it decides** (`analysis/verdict.py`; rules in `trading/rules.py`):
+
+1. Trades fill at the next bar's opening price, after costs. Overnight gaps are included when a
+   trade is held overnight, unlike in the older tools, because a real trade would get them.
+2. Each trade is scored on its profit beyond the stock's own average drift, so a rising stock is
+   not mistaken for a good rule. The average and its error come from a QR regression clustered
+   by day.
+3. The same rules run on 1,000 no-edge paths with the stock's volatility pattern, tails, gaps
+   and drift.
+4. **Works:** at least 30 trades on 15 days, a profit after costs, and under a 5% chance of luck
+   by both the t statistic and the simulations. **Doesn't work:** no lean towards working, and
+   even the hopeful end of the 95% range is too small to matter. **Not enough trades to tell:**
+   everything else, with an estimate of how many trades it would take.
+5. **Every strategy you try on a stock makes "works" harder**, because one of many looks good by
+   luck. The 5% is divided by the number tried, which is remembered in `strategy_log/`.
+6. The trades' residuals are regressed (QR) on trend, recent move, price swings and time of day,
+   using the first 70% of the history. A filter is suggested only if it also helped in the last
+   30%. One button tests it.
+
+**Is the verdict honest?** On 480 simulated histories with nothing to find (4 strategies, 120
+each), it said "works" 11 times, 2.3%. On series with a planted pattern it finds the right rule
+and rejects its opposite (`tests/test_verdict.py`).
+
+**Limits.** 60 days of 5-minute prices often cannot settle a rule that trades rarely. Stops and
+targets are checked at bar closes. Shorting ignores borrowing fees. Around-the-clock markets such
+as BTC-USD work with daily bars only. The numbers behind each step marked GUESS in the code are
+placeholders. A verdict is about past prices and is not a promise.
 
 ## Trading pretend money on live prices
 

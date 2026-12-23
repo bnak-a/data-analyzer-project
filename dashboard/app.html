@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy tester</title>
+<style>
+:root{color-scheme:light;--bg:#f6f6f4;--card:#fff;--line:#e3e3e0;--grid:#ececea;--ink:#191919;--soft:#666;
+ --s1:#257de0;--s2:#f47230;--bar:#84b9f3;--good:#0a7d2c;--warn:#9a6700;--bad:#c4302b;--btn:#1f6fcb}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111;--card:#191919;--line:#2e2e2e;--grid:#262626;
+ --ink:#efefef;--soft:#9c9c9c;--s1:#338ced;--s2:#e76624;--bar:#1b64be;--good:#3fb950;--warn:#d29922;--bad:#f85149;--btn:#1f6fcb}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:16px;margin:0 0 2px}
+p{margin:0}.soft{color:var(--soft)}.small{font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-top:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.part{display:grid;grid-template-columns:110px 1fr;gap:12px;padding:14px 0;border-top:1px solid var(--grid)}
+.part>b{padding-top:6px}
+@media(max-width:640px){.part{grid-template-columns:1fr;gap:4px}}
+.cond{margin-bottom:8px}.word{color:var(--soft)}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+input[type=number]{width:84px}input[type=checkbox]{width:16px;height:16px;margin:0}
+#ticker{width:130px;text-transform:uppercase}
+:focus-visible{outline:2px solid var(--s1);outline-offset:1px}
+button{cursor:pointer}button:hover{border-color:var(--soft)}
+.go{background:var(--btn);border-color:var(--btn);color:#fff;font-weight:600;padding:9px 22px}
+.go:disabled{opacity:.6;cursor:wait}
+.quiet{border:0;background:none;color:var(--soft);padding:4px 8px}
+.add{border-style:dashed}
+label.opt{display:inline-flex;gap:8px;align-items:center}
+.error{color:var(--bad);margin-top:10px}
+.verdict{border-left:6px solid var(--soft)}
+.verdict h2{font-size:26px;line-height:1.25}
+.verdict.works{border-left-color:var(--good)}.verdict.works h2{color:var(--good)}
+.verdict.fails{border-left-color:var(--bad)}.verdict.fails h2{color:var(--bad)}
+.verdict.unsure{border-left-color:var(--warn)}.verdict.unsure h2{color:var(--warn)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-top:14px}
+.tiles .card{margin:0}.big{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;align-items:start}.two .card{margin:0;min-width:0}
+@media(max-width:820px){.two{grid-template-columns:1fr}}
+svg{display:block;width:100%;height:auto;margin-top:8px}svg text{fill:var(--soft);font-size:12px}
+.legend{display:flex;gap:16px;font-size:13px;color:var(--soft);margin-top:6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{color:var(--soft);font-weight:500}.l{text-align:left}.wrap{white-space:normal;min-width:240px}
+tr.pick{cursor:pointer}tr.pick:hover td{background:var(--grid)}
+summary{cursor:pointer}
+#tip{position:fixed;display:none;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;
+ padding:6px 10px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.15);z-index:9;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<h1>Does your strategy work?</h1>
+<p class="soft">Pick a stock, choose your rules, and test them on real past prices and on simulated prices where only luck is possible.</p>
+
+<form class="card" id="form">
+ <div class="row" style="margin-bottom:14px"><span class="word">Start from an example:</span><span id="examples" class="row"></span></div>
+ <div class="part"><b>Stock</b><div class="row">
+  <input id="ticker" aria-label="Stock symbol" value="AAPL" autocomplete="off" spellcheck="false" maxlength="15">
+  <span class="word">using</span>
+  <select id="timeframe" aria-label="Price bar size">
+   <option value="5m">5-minute prices (last 60 days)</option>
+   <option value="10m">10-minute prices (last 60 days)</option>
+   <option value="1h">hourly prices (about 3 years)</option>
+   <option value="1d">daily prices (up to 20 years)</option>
+  </select></div></div>
+ <div class="part"><b>Open a trade</b><div>
+  <div class="row cond"><select id="side" aria-label="Direction"><option value="buy">Buy (profit if it rises)</option><option value="short">Short (profit if it falls)</option></select><span class="word">when all of these are true:</span></div>
+  <div id="entry"></div><button type="button" class="add" data-add="entry">+ Add a condition</button></div></div>
+ <div class="part"><b>Close it</b><div>
+  <p class="word cond">at whichever comes first:</p>
+  <div class="row cond"><label class="opt"><input type="checkbox" id="use_hold">after</label><input type="number" id="hold_n" aria-label="Time held" min="0" step="any" value="1"><select id="hold_unit" aria-label="Unit"></select></div>
+  <div class="row cond"><label class="opt"><input type="checkbox" id="use_target">at a profit of</label><input type="number" id="target" aria-label="Profit target in percent" min="0" step="any" value="1"><span class="word">%</span></div>
+  <div class="row cond"><label class="opt"><input type="checkbox" id="use_stop">at a loss of</label><input type="number" id="stop" aria-label="Stop loss in percent" min="0" step="any" value="1"><span class="word">%</span></div>
+  <div class="row cond" id="eod_row"><label class="opt"><input type="checkbox" id="eod">before the market closes each day</label></div>
+  <div id="when"></div><button type="button" class="add" data-add="when">+ Or when a condition is true</button></div></div>
+ <div class="part"><b>Trading cost</b><div class="row"><input type="number" id="cost" aria-label="Trading cost in percent" min="0" step="any" value="0.02"><span class="word">% for each buy and sell together. 0.02% suits large, busy stocks.</span></div></div>
+ <div class="row"><button class="go" id="go">Test this strategy</button><span class="soft" id="busy" role="status"></span></div>
+ <p class="error" id="error" role="alert" hidden></p>
+</form>
+
+<section id="result" hidden></section>
+<section class="card" id="history" hidden></section>
+</main><div id="tip"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const pct=(x,d)=>x==null?'n/a':(x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(d??(Math.abs(x)<.1?3:2))+'%';
+const usd=x=>x.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0});
+const daily=()=>$('timeframe').value==='1d';
+
+// ---- form ----
+const UNITS=()=>daily()?['days']:['minutes','hours','days'];
+const span=(p='')=>[['num',p+'n'],['unit',p+'unit']];
+const KINDS={
+ change:['Price moves',['price',['op',{falls:'falls',rises:'rises'}],'at least',['num','pct'],'% over',...span()],{op:'falls',pct:1,n:30,unit:'minutes'}],
+ average:['Price against its average',['price is',['op',{above:'above',below:'below'}],'its average of the last',...span()],{op:'above',n:5,unit:'days'}],
+ averages:['Two averages',['average of the last',...span(),'is',['op',{above:'above',below:'below'}],'the average of the last',...span('slow_')],{op:'above',n:1,unit:'days',slow_n:5,slow_unit:'days'}],
+ extreme:['New high or low',['price is at its',['op',{high:'highest',low:'lowest'}],'in',...span()],{op:'high',n:1,unit:'days'}],
+ rsi:['RSI',['RSI over',['num','bars'],'bars is',['op',{above:'above',below:'below'}],['num','value']],{op:'below',bars:14,value:30}],
+ swings:['Price swings',['swings over the last',...span(),'are',['op',{above:'above',below:'below'}],['num','value'],'times usual'],{op:'below',value:1,n:1,unit:'hours'}],
+ time:['Time of day',['time is between',['time','from'],'and',['time','to']],{from:'10:00',to:'15:00'}]};
+const options=(o,v)=>Object.entries(o).map(([k,t])=>`<option value="${k}"${k===v?' selected':''}>${t}</option>`).join('');
+function unitSelect(v){const u=UNITS();if(!u.includes(v))v=u[u.length-1];return options(Object.fromEntries(u.map(x=>[x,x])),v)}
+
+// Starting values that make sense for the chosen price bars.
+function starter(type){const c={type,...KINDS[type][2]};
+ if(daily()){if('unit' in c)c.unit='days';if(type==='change')c.n=1;else if('n' in c)c.n=20;if(type==='averages'){c.slow_n=100;c.slow_unit='days'}}
+ else if($('timeframe').value==='1h'){if(type==='change'){c.n=2;c.unit='hours'}if(type==='swings')c.unit='days'}
+ return c}
+function addCondition(where,c){
+ const row=document.createElement('div');row.className='row cond';row.dataset.where=where;$(where).append(row);
+ const draw=c=>{const kinds=Object.entries(KINDS).filter(([k])=>k!=='time'||!daily()||c.type==='time');
+  row.innerHTML=(where==='when'?'<span class="word">when</span>':'')+`<select data-k="type" aria-label="Kind of condition">${options(Object.fromEntries(kinds.map(([k,v])=>[k,v[0]])),c.type)}</select><span class="word">:</span>`+
+  KINDS[c.type][1].map(p=>{if(typeof p==='string')return `<span class="word">${p}</span>`;const [kind,key]=p;
+   if(kind==='op')return `<select data-k="op" aria-label="Comparison">${options(key,c.op)}</select>`;
+   if(kind==='num')return `<input type="number" step="any" min="0" data-k="${key}" aria-label="${key==='pct'?'Percent':'Number'}" value="${esc(c[key]??'')}">`;
+   if(kind==='unit')return `<select data-k="${key}" aria-label="Unit">${unitSelect(c[key])}</select>`;
+   return `<input type="time" data-k="${key}" aria-label="Time" value="${esc(c[key])}">`}).join('')+
+  '<button type="button" class="quiet" aria-label="Remove this condition">✕</button>';
+  row.querySelector('[data-k=type]').onchange=e=>{const type=e.target.value;draw(starter(type))};
+  row.querySelector('button').onclick=()=>row.remove()};
+ draw(c)}
+const readConditions=w=>[...$(w).children].map(r=>Object.fromEntries([...r.querySelectorAll('[data-k]')].map(e=>[e.dataset.k,e.value])));
+const readForm=()=>({ticker:$('ticker').value.trim().toUpperCase(),timeframe:$('timeframe').value,cost:$('cost').value,strategy:{side:$('side').value,entry:readConditions('entry'),
+ exit:{hold:$('use_hold').checked?{n:$('hold_n').value,unit:$('hold_unit').value}:null,target_pct:$('use_target').checked?$('target').value:null,
+  stop_pct:$('use_stop').checked?$('stop').value:null,when:readConditions('when'),end_of_day:!daily()&&$('eod').checked}}});
+function fill(timeframe,s){
+ $('timeframe').value=timeframe;$('side').value=s.side;$('entry').innerHTML=$('when').innerHTML='';
+ s.entry.forEach(c=>addCondition('entry',c));(s.exit.when||[]).forEach(c=>addCondition('when',c));
+ $('use_hold').checked=!!s.exit.hold;if(s.exit.hold)$('hold_n').value=s.exit.hold.n;
+ $('hold_unit').innerHTML=unitSelect(s.exit.hold?s.exit.hold.unit:'hours');
+ $('use_target').checked=!!s.exit.target_pct;if(s.exit.target_pct)$('target').value=s.exit.target_pct;
+ $('use_stop').checked=!!s.exit.stop_pct;if(s.exit.stop_pct)$('stop').value=s.exit.stop_pct;
+ $('eod').checked=!!s.exit.end_of_day;$('eod_row').hidden=daily()}
+$('timeframe').onchange=()=>{ // keep what was typed, but daily prices only know days
+ document.querySelectorAll('[data-k$=unit],#hold_unit').forEach(e=>e.innerHTML=unitSelect(e.value));$('eod_row').hidden=daily()};
+document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addCondition(b.dataset.add,starter('change')));
+
+const EXAMPLES=[
+ ['Buy a sharp drop','5m',{side:'buy',entry:[{type:'change',op:'falls',pct:1,n:30,unit:'minutes'}],exit:{hold:{n:1,unit:'hours'},end_of_day:true}}],
+ ['Buy a breakout','5m',{side:'buy',entry:[{type:'extreme',op:'high',n:1,unit:'days'}],exit:{hold:{n:2,unit:'hours'},stop_pct:.5,end_of_day:true}}],
+ ['Buy oversold (RSI)','1h',{side:'buy',entry:[{type:'rsi',op:'below',bars:14,value:30}],exit:{stop_pct:5,when:[{type:'rsi',op:'above',bars:14,value:50}]}}],
+ ['Buy yesterday’s fallers','1d',{side:'buy',entry:[{type:'change',op:'falls',pct:2,n:1,unit:'days'}],exit:{hold:{n:1,unit:'days'}}}],
+ ['Follow the trend','1d',{side:'buy',entry:[{type:'averages',op:'above',n:20,unit:'days',slow_n:100,slow_unit:'days'}],exit:{when:[{type:'averages',op:'below',n:20,unit:'days',slow_n:100,slow_unit:'days'}]}}]];
+EXAMPLES.forEach(([name,tf,s])=>{const b=document.createElement('button');b.type='button';b.textContent=name;b.onclick=()=>fill(tf,s);$('examples').append(b)});
+fill(EXAMPLES[0][1],EXAMPLES[0][2]);
+
+async function api(path,body){let r;
+ try{r=await fetch(path,body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
+ catch{throw Error('The tester is not running. Start it again with: python app.py')}
+ const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+async function test(){
+ $('error').hidden=$('result').hidden=true;$('go').disabled=true;$('busy').textContent='Downloading prices and running 1,000 simulations…';
+ try{show(await api('/api/test',readForm()));loadHistory();$('result').scrollIntoView({behavior:'smooth'})}
+ catch(e){$('error').textContent=e.message;$('error').hidden=false}
+ finally{$('go').disabled=false;$('busy').textContent=''}}
+$('form').onsubmit=e=>{e.preventDefault();test()};
+
+// ---- charts ----
+const tip=$('tip');
+function showTip(e,html){tip.innerHTML=html;tip.style.display='block';tip.style.left=Math.min(e.clientX+14,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=Math.min(e.clientY+14,innerHeight-tip.offsetHeight-8)+'px'}
+const hideTip=()=>tip.style.display='none';
+function ticks(lo,hi,n=4){const s=hi-lo||1,p=10**Math.floor(Math.log10(s/n)),m=[1,2,5,10].find(m=>s/(p*m)<=n)*p,o=[];for(let v=Math.ceil(lo/m)*m;v<=hi+1e-9*s;v+=m)o.push(v);return o}
+
+function moneyChart(host,c){
+ const W=Math.max(300,host.clientWidth),H=W>600?300:230,L=78,R=12,T=10,B=28,n=c.times.length,all=[...c.strategy,...c.hold];
+ let lo=Math.min(...all),hi=Math.max(...all);
+ const log=hi/Math.max(lo,1)>5&&lo>0,f=log?Math.log10:x=>x;let a=f(lo),b=f(hi);const pad=(b-a)*.05||1;a-=pad;b+=pad;
+ const X=i=>L+(W-L-R)*i/(n-1),Y=v=>T+(H-T-B)*(1-(f(v)-a)/(b-a));
+ const marks=log?[...Array(24)].flatMap((_,k)=>[1,3].map(m=>m*10**(k-2))).filter(v=>f(v)>=a&&f(v)<=b):ticks(a,b);
+ const line=(v,col)=>`<path d="M${v.map((y,i)=>X(i).toFixed(1)+' '+Y(y).toFixed(1)).join('L')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`;
+ host.innerHTML=`<div class="legend"><span><i style="background:var(--s1)"></i>Your strategy</span><span><i style="background:var(--s2)"></i>Holding the stock</span>${log?'<span>Each gridline is about 3 times the last</span>':''}</div>
+ <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Growth of $10,000 with your strategy and holding the stock">${marks.map(v=>`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end">${usd(v)}</text>`).join('')}
+ ${(W>600?[0,1,2,3,4]:[0,4]).map(k=>{const i=Math.round(k*(n-1)/4);return `<text x="${X(i)}" y="${H-6}" text-anchor="${k==0?'start':k==4?'end':'middle'}">${c.times[i].slice(0,10)}</text>`}).join('')}
+ ${line(c.hold,'var(--s2)')}${line(c.strategy,'var(--s1)')}<line class="x" y1="${T}" y2="${H-B}" stroke="var(--soft)" visibility="hidden"/></svg>`;
+ const svg=host.querySelector('svg'),x=svg.querySelector('.x');
+ svg.onpointermove=e=>{const r=svg.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-r.left)/r.width*W-L)/(W-L-R)*(n-1))));
+  x.setAttribute('x1',X(i));x.setAttribute('x2',X(i));x.setAttribute('visibility','visible');showTip(e,`${c.times[i]}<br>Your strategy ${usd(c.strategy[i])}<br>Holding ${usd(c.hold[i])}`)};
+ svg.onpointerleave=()=>{x.setAttribute('visibility','hidden');hideTip()}}
+
+function luckChart(host,luck,t){
+ const W=Math.max(300,host.clientWidth),H=230,T=26,B=40,n=luck.counts.length,max=Math.max(...luck.counts,1),X=v=>8+(W-16)*(v+4)/8,Y=c=>T+(H-T-B)*(1-c/max),w=(W-16)/n;
+ const x=X(Math.max(-4,Math.min(4,t))),end=x>W*.7?'end':x<W*.3?'start':'middle';
+ host.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Scores of simulated price histories, with your strategy's score marked">
+ ${luck.counts.map((c,i)=>c?`<rect data-i="${i}" x="${8+i*w+1}" y="${Y(c)}" width="${w-2}" height="${H-B-Y(c)}" rx="2" fill="var(--bar)"/>`:'').join('')}
+ <line x1="8" x2="${W-8}" y1="${H-B}" y2="${H-B}" stroke="var(--line)"/><line x1="${x}" x2="${x}" y1="${T-6}" y2="${H-B}" stroke="var(--ink)" stroke-width="2"/>
+ <text x="${x}" y="${T-12}" text-anchor="${end}" style="fill:var(--ink);font-weight:600">Your strategy</text>
+ <text x="8" y="${H-20}">Worse</text><text x="${X(0)}" y="${H-20}" text-anchor="middle">Same as holding</text><text x="${W-8}" y="${H-20}" text-anchor="end">Better</text></svg>`;
+ host.querySelectorAll('rect').forEach(r=>{r.onpointermove=e=>showTip(e,`${luck.counts[r.dataset.i]} of ${luck.n} simulations`);r.onpointerleave=hideTip})}
+
+function groupChart(host,groups){
+ const W=Math.max(300,host.clientWidth),L=150,R=70,row=26,head=28;let y=4,out='';
+ const cap=1.6*Math.max(...groups.map(g=>Math.abs(g.mean)),1e-6),lim=Math.min(cap,Math.max(...groups.map(g=>Math.abs(g.mean)+(g.half??0)),1e-6)),X=v=>L+(W-L-R)*(Math.max(-lim,Math.min(lim,v))+lim)/(2*lim);
+ let last='';groups.forEach((g,i)=>{if(g.group!==last){y+=head;out+=`<text x="0" y="${y-8}" style="fill:var(--ink);font-weight:600">${esc(g.group)}</text>`;last=g.group}
+  const a=X(0),b=X(g.mean);out+=`<g data-i="${i}"><rect x="0" y="${y}" width="${W}" height="${row}" fill="transparent"/><text x="0" y="${y+17}">${esc(g.name)}</text>
+  <rect x="${Math.min(a,b)}" y="${y+6}" width="${Math.max(1,Math.abs(b-a))}" height="14" rx="3" fill="var(${g.mean>=0?'--s1':'--s2'})"/>
+  ${g.half==null?'':`<line x1="${X(g.mean-g.half)}" x2="${X(g.mean+g.half)}" y1="${y+13}" y2="${y+13}" stroke="var(--soft)" stroke-width="1.5"/>`}
+  <text x="${W}" y="${y+17}" text-anchor="end" style="fill:var(--ink)">${pct(g.mean)}</text></g>`;y+=row});
+ host.innerHTML=`<svg viewBox="0 0 ${W} ${y+6}" role="img" aria-label="Average profit per trade by situation"><line x1="${X(0)}" x2="${X(0)}" y1="${head}" y2="${y}" stroke="var(--line)"/>${out}</svg>`;
+ host.querySelectorAll('g').forEach(e=>{const g=groups[e.dataset.i];e.onpointermove=v=>showTip(v,`${esc(g.name)}: ${g.n} trades, ${pct(g.mean)} each`+(g.half==null?'':`<br>True average likely ${pct(g.mean-g.half)} to ${pct(g.mean+g.half)}`));e.onpointerleave=hideTip})}
+
+// ---- results ----
+const table=(head,rows,left=[0])=>`<div class="scroll"><table><thead><tr>${head.map((h,i)=>`<th${left.includes(i)?' class="l"':''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+const tr=(cells)=>`<tr>${cells.map((c,i)=>`<td${i?'':' class="l"'}>${c}</td>`).join('')}</tr>`;
+function show(r){
+ const t=r.trades,v=r.verdict,s=r.suggestion,box=$('result'),some=t.n>0;
+ const tile=(k,val,d)=>`<div class="card"><p class="small soft">${k}</p><p class="big">${val}</p><p class="small soft">${d}</p></div>`;
+ box.innerHTML=`<div class="card verdict ${v.label}"><p class="small soft">${esc(r.stock)}, ${r.start.slice(0,10)} to ${r.end.slice(0,10)}</p><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p><p class="small soft" style="margin-top:8px">Tested: ${esc(r.text)}</p></div>`+(!some?'':
+ `<div class="tiles">${tile('Average trade, after costs',pct(t.net),`${pct(t.gross)} before costs`)}
+ ${tile('Beyond holding the stock',pct(t.excess),t.half==null?'per trade':`per trade, true value likely ${pct(t.excess-t.half)} to ${pct(t.excess+t.half)}`)}
+ ${tile('Winning trades',(100*t.win_rate).toFixed(0)+'%',`of ${t.n.toLocaleString()} trades; in a trade ${(100*t.held).toFixed(0)}% of the time`)}
+ ${tile('$10,000 became',usd(r.money.strategy),`${usd(r.money.hold)} by holding; worst fall ${r.money.drawdown.toFixed(0)}%`)}</div>
+ <div class="card"><h2>What $10,000 would have done</h2><p class="small soft">After trading costs, putting everything in each trade.</p><div id="c_money"></div></div>
+ <div class="two"><div class="card"><h2>Skill or luck?</h2><p class="small soft">Your rules on ${r.luck.n.toLocaleString()} simulated histories that swing like ${esc(r.stock)} but cannot be predicted. Skill would put your line far to the right.</p><div id="c_luck"></div></div>
+ <div class="card"><h2>Suggested change</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the history: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div></div>
+ <div class="card"><h2>Where it makes and loses money</h2><p class="small soft">Average profit per trade after costs. Thin lines show the likely range; when they cross zero, the group could go either way.</p><div id="c_groups" style="max-width:640px"></div></div>
+ <div class="card"><details><summary>Last ${r.recent.length} trades</summary>${table(['Opened','Closed','In','Out','Profit','Closed because'],r.recent.map(x=>tr([x.opened,x.closed,x.in.toFixed(2),x.out.toFixed(2),pct(x.net),x.why])))}</details></div>
+ <div class="card"><details><summary>The statistics</summary>
+ ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by day)',t.t==null?'n/a':t.t.toFixed(2)],['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],['Needed for “Works”','under '+(100*v.alpha).toFixed(1)+'%'],['Strategies tried on this stock',v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
+ ${s.model?`<p class="small soft" style="margin:14px 0 4px">What explains the trades’ residuals (QR regression, first 70% of the history, ${s.model.n} trades, F-test p = ${s.model.p.toFixed(3)})</p>`+table(['Situation','Effect per trade','t'],s.model.rows.map(x=>tr([esc(x.name),pct(x.coef),x.t.toFixed(2)]))):''}</details></div>`);
+ box.hidden=false;if(!some)return;
+ moneyChart($('c_money'),r.charts);luckChart($('c_luck'),r.luck,t.t??0);groupChart($('c_groups'),r.groups);
+ if(s.change)$('apply').onclick=()=>{$('ticker').value=r.stock;$('cost').value=r.cost;fill(r.timeframe,s.change);test()}}
+
+async function loadHistory(){
+ let h;try{h=await api('/api/history')}catch{return}
+ $('history').hidden=!h.length;const names={'5m':'5 min','10m':'10 min','1h':'1 hour','1d':'1 day'};
+ $('history').innerHTML='<h2>Strategies you have tried</h2><p class="small soft">Click one to load it into the form.</p>'+table(['Stock','Prices','Strategy','Verdict','Trades','Average trade'],h.map((x,i)=>`<tr class="pick" data-i="${i}" tabindex="0"><td class="l">${esc(x.stock)}</td><td>${names[x.timeframe]}</td><td class="l wrap">${esc(x.text)}</td><td class="l">${esc(x.title)}</td><td>${x.n}</td><td>${x.n?pct(x.net):''}</td></tr>`),[0,2,3]);
+ $('history').querySelectorAll('.pick').forEach(e=>{const go=()=>{const x=h[e.dataset.i];$('ticker').value=x.stock;$('cost').value=x.cost;fill(x.timeframe,x.strategy);scrollTo({top:0,behavior:'smooth'})};e.onclick=go;e.onkeydown=k=>{if(k.key==='Enter')go()}})}
+loadHistory();
+</script></body></html>

@@ -1,0 +1,510 @@
+"""Does a strategy someone typed in work on this stock? Works, doesn't work, or can't tell.
+
+  1. run      every trade the rules make on the stock's real prices   (trading.rules)
+  2. score    each trade's profit after costs, minus what the stock's own average drift would
+              have given over the same bars, so a rising stock is not mistaken for a good rule.
+              The average and its uncertainty come from a QR regression with errors clustered
+              by day, because trades on one day share the same news.
+  3. compare  run the same rules on simulated GBM paths with this stock's volatility pattern,
+              fat tails, overnight gaps and drift, but nothing to predict. How often does pure
+              luck score as well?
+  4. verdict  see verdict() for the exact rules
+  5. explain  regress the trades' residuals (QR) on the conditions they were opened in, to show
+              where the strategy loses and suggest a filter. The filter comes from the first
+              70% of the history and must also help on the last 30%.
+
+A strategy that is typed in is not tuned, so all of the history is a fair test the first time.
+Trying many strategies on one stock is tuning by hand: `tries` raises the bar to match.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from regression import fit_ols
+from simulation import (HistoryModel, bar_slots, fetch_chart, fit_shape, parse_chart,
+                        simulate_history, to_bars)
+from trading.rules import (REASONS, TIMEFRAMES, Market, RuleError, Timeframe, Trades,
+                           clean_strategy, describe, describe_condition, evaluate, run)
+
+from .demo_data import DEMOS, demo_prices
+from .improve import cluster_ols, wald
+
+ALPHA, POWER = 0.05, 0.80
+MIN_TRADES, MIN_DAYS = 30, 15  # GUESS: below this no statistic is trusted
+WORTH = 0.15       # GUESS: smallest average profit worth finding, as a share of the typical
+                   # spread between trades. About 275 trades can detect it.
+LEAN = 0.10        # GUESS: a strategy this close to beating luck is not called a failure
+N_PATHS = 1000
+TRAIN_FRAC = 0.7   # suggestions come from this share of the history, the rest checks them
+START_MONEY = 10_000.0
+
+
+@dataclass(frozen=True)
+class Stock:
+    name: str
+    tf: Timeframe
+    index: pd.DatetimeIndex  # end of each bar, exchange time
+    close: np.ndarray
+    open: np.ndarray
+    slots: np.ndarray
+    new_day: np.ndarray
+
+    @classmethod
+    def from_series(cls, name: str, tf: Timeframe, close: pd.Series, open_: pd.Series) -> "Stock":
+        ok = close.notna() & (close > 0)
+        close = close[ok]
+        open_ = open_.reindex(close.index)
+        open_ = open_.where(open_ > 0).fillna(close)
+        if tf.intraday:
+            slots, new_day = bar_slots(close.index, tf.minutes, tf.day_bars)
+        else:
+            slots, new_day = np.zeros(len(close), int), np.arange(len(close)) == 0
+        if len(close) < 500:
+            raise RuleError(f"There is too little price history for {name} at this bar size.")
+        return cls(name, tf, pd.DatetimeIndex(close.index), close.to_numpy(float),
+                   open_.to_numpy(float), slots, new_day)
+
+    @property
+    def clock(self) -> np.ndarray:
+        return np.asarray(self.index.hour * 60 + self.index.minute)
+
+    def market(self) -> Market:
+        fill = np.append(self.open[1:], self.close[-1])
+        return Market(self.close[None], fill[None], self.new_day, self.clock)
+
+
+def load_stock(ticker: str, tf: Timeframe) -> Stock:
+    """Real prices from Yahoo, or a SIM- practice series (see demo_data)."""
+    if ticker in DEMOS:
+        if tf.interval != "5m":
+            raise RuleError("The SIM- practice stocks only have 5- and 10-minute prices.")
+        c = demo_prices(ticker, 60)
+        return Stock.from_series(ticker, tf, to_bars(c, tf.minutes),
+                                 to_bars(c.shift(1).fillna(c.iloc[0]), tf.minutes, how="first"))
+    chart = fetch_chart(ticker, tf.span, tf.interval)
+    return stock_from_chart(ticker, tf, chart)
+
+
+def stock_from_chart(ticker: str, tf: Timeframe, chart: dict) -> Stock:
+    meta = chart["meta"]
+    regular = meta.get("currentTradingPeriod", {}).get("regular") or {}
+    if not chart.get("timestamp"):
+        raise RuleError(f"Yahoo has no {tf.label} prices for {ticker}.")
+    tz = meta.get("exchangeTimezoneName", "America/New_York")
+    now = pd.Timestamp(meta["regularMarketTime"], unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
+    if tf.intraday:
+        if regular and regular["end"] - regular["start"] > 6.5 * 3600 + 60:
+            raise RuleError(f"{ticker} trades longer hours than US stocks. Use daily price bars.")
+        c, o = (parse_chart(chart, tf.interval, ticker, f) for f in ("close", "open"))
+        if tf.minutes == 10:
+            c, o = to_bars(c, 10), to_bars(o, 10, how="first")
+        c = c[c.index <= now.ceil("min")]  # a bar still in progress is not a price yet
+        return Stock.from_series(ticker, tf, c, o)
+    q = chart["indicators"]["quote"][0]
+    idx = pd.to_datetime(chart["timestamp"], unit="s", utc=True).tz_convert(tz).tz_localize(None)
+    d = pd.DataFrame({"c": q["close"], "o": q["open"]}, index=idx.normalize(), dtype=float)
+    adj = chart["indicators"].get("adjclose")
+    if adj:  # count dividends as part of the return
+        k = pd.Series(adj[0]["adjclose"], index=d.index, dtype=float) / d["c"]
+        d = d.mul(k, axis=0)
+    d = d[~d.index.duplicated(keep="last")].sort_index()
+    if regular and meta["regularMarketTime"] < regular["end"] and d.index[-1] == now.normalize():
+        d = d.iloc[:-1]  # today is not over
+    return Stock.from_series(ticker, tf, d["c"], d["o"])
+
+
+# ---- no-edge paths -----------------------------------------------------------------
+def luck_paths(stock: Stock, n_paths: int = N_PATHS, seed=0) -> Market:
+    """GBM paths on the stock's calendar with its volatility pattern, tails and drift, but
+    independent returns, so no rule can predict them. Overnight gaps are drawn from the
+    stock's own nights and are part of the path, because a trade held overnight gets them."""
+    tf = stock.tf
+    s = fit_shape(stock.close, stock.slots, stock.new_day, tf.dt, tf.day_bars,
+                  5 if tf.day_bars > 20 else 1)
+    e = (s.y - s.y.mean()) / s.y.std()
+    zero = np.zeros(1)
+    model = HistoryModel(s.mu, s.sigma, s.season, s.a, s.b, e, zero, zero, zero, 1.0, 0.0, (1,))
+    P = simulate_history(model, stock.close[0], stock.slots, stock.new_day, n_paths,
+                         seed=[seed, 1], dt=tf.dt)
+    lp, fill = np.log(P), np.log(P)
+    if tf.intraday:
+        nights = np.flatnonzero(stock.new_day)[1:]
+        gap = np.log(stock.open[nights] / stock.close[nights - 1])
+        first = np.log(stock.close[nights] / stock.open[nights])
+        pick = np.random.default_rng([seed, 2]).integers(0, len(nights), (n_paths, len(nights)))
+        jump = np.zeros_like(lp)
+        jump[:, nights] = gap[pick] + first[pick]
+        lp = lp + np.cumsum(jump, axis=1)
+        fill = lp.copy()
+        fill[:, nights - 1] += gap[pick]
+    return Market(np.exp(lp), np.exp(fill), stock.new_day, stock.clock)
+
+
+# ---- scoring trades ------------------------------------------------------------------
+def trade_profits(m: Market, tr: Trades, side: str, cost: float) -> tuple[np.ndarray, np.ndarray]:
+    """(net, excess) in % per trade. net is after `cost` % per round trip. excess also takes
+    away what holding the stock for the same bars earns on average on that path."""
+    sign = 1.0 if side == "buy" else -1.0
+    net = 100 * sign * (m.fill[tr.row, tr.sell] / m.fill[tr.row, tr.buy] - 1) - cost
+    lc, lf = np.log(m.close), np.log(m.fill)
+    T = lc.shape[1]
+    r, slip = np.diff(lc, axis=1), lf - lc
+    night = m.new_day[1:]
+    usual, usual_slip = np.zeros_like(r), np.zeros_like(lc)
+    for k in (night, ~night):  # overnight and trading-hours drift differ
+        if k.any():
+            usual[:, k] = r[:, k].mean(axis=1, keepdims=True)
+            usual_slip[:, :-1][:, k] = slip[:, :-1][:, k].mean(axis=1, keepdims=True)
+    drift = np.concatenate([np.zeros((len(lc), 1)), np.cumsum(usual, axis=1)], axis=1) + usual_slip
+    return net, net - 100 * sign * np.expm1(drift[tr.row, tr.sell] - drift[tr.row, tr.buy])
+
+
+@dataclass(frozen=True)
+class Score:
+    n: int
+    days: int
+    mean: float
+    se: float
+    sd: float
+
+    @property
+    def t(self) -> float:
+        return self.mean / self.se if np.isfinite(self.se) and self.se > 0 else float("nan")
+
+    def bound(self, conf: float) -> float:
+        """How far from the average the truth could be, at this one-sided confidence."""
+        return self.se * stats.t.ppf(conf, max(self.days - 1, 1))
+
+    def p_luck(self) -> float:
+        return float(stats.t.sf(self.t, max(self.days - 1, 1))) if np.isfinite(self.t) else 1.0
+
+
+def score(x: np.ndarray, day: np.ndarray) -> Score:
+    n, days = len(x), len(np.unique(day))
+    if days < 2:
+        return Score(n, days, float(np.mean(x)) if n else 0.0, float("inf"), 0.0)
+    b, V = cluster_ols(np.ones((n, 1)), x, day)
+    return Score(n, days, float(b[0]), float(np.sqrt(V[0, 0])), float(np.std(x, ddof=1)))
+
+
+def path_scores(x: np.ndarray, row: np.ndarray, day: np.ndarray, n_paths: int) -> np.ndarray:
+    """score(...).t for every path at once. NaN for a path with under two days of trades."""
+    n = np.bincount(row, minlength=n_paths)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = np.bincount(row, weights=x, minlength=n_paths) / n
+        key, g = np.unique(row * (int(day.max(initial=0)) + 1) + day, return_inverse=True)
+        s = np.bincount(g, weights=x - mean[row], minlength=len(key))
+        owner = np.zeros(len(key), int)
+        owner[g] = row
+        G = np.bincount(owner, minlength=n_paths)
+        se = np.sqrt(np.bincount(owner, weights=s * s, minlength=n_paths) * G / (G - 1)) / n
+        t = mean / se
+    return np.where((G >= 2) & (se > 0), t, np.nan)
+
+
+def verdict(net: float, sc: Score, p_sim: float, cost: float, tries: int = 1) -> dict:
+    """works         at least MIN_TRADES trades on MIN_DAYS days, made money after costs, and
+                     beat the stock's drift by more than luck explains, both by the t
+                     statistic and against the simulated paths. "More than luck" is a 5% chance
+                     shared between all strategies tried on this stock.
+    doesn't work     enough trades, no lean towards working (p of LEAN or more), and even the
+                     hopeful end of the 95% range is smaller than a profit worth having. Or: it
+                     reliably beats the drift yet still loses money
+    can't tell       everything else
+    """
+    alpha = ALPHA / max(tries, 1)
+    worth = max(cost, WORTH * sc.sd)
+    p = max(sc.p_luck(), p_sim)
+    out = {"p": p, "alpha": alpha, "tries": tries, "worth": worth, "needed": None}
+    enough = sc.n >= MIN_TRADES and sc.days >= MIN_DAYS
+    if enough and p < alpha:
+        if net > 0:
+            return out | {"label": "works"}
+        return out | {"label": "fails", "why": "loses less than the stock"}
+    if enough and sc.p_luck() >= LEAN and sc.mean + sc.bound(1 - ALPHA) < worth:
+        return out | {"label": "fails", "why": "no edge"}
+    if sc.sd > 0 and np.isfinite(sc.se):
+        # Trades to detect what it earned so far, or the smallest profit worth having.
+        z = stats.norm.ppf(1 - alpha) + stats.norm.ppf(POWER)
+        deff = max(1.0, sc.n * sc.se**2 / sc.sd**2)
+        for edge in (max(sc.mean, worth), sc.mean):
+            need = max(MIN_TRADES, int(np.ceil(deff * (z * sc.sd / edge) ** 2))) if edge > 0 else 0
+            if need > sc.n:
+                out["needed"] = need
+                break
+    return out | {"label": "unsure", "why": "few" if not enough else "unclear"}
+
+
+# ---- where it loses money --------------------------------------------------------------
+def situations(tf: Timeframe) -> list[dict]:
+    """Ways to split trades by what was known when they opened. Each side of a split is a
+    condition the form understands, so a finding can be applied as a rule."""
+    one_day = {"n": 1 if tf.intraday else 5, "unit": "days"}
+    trend = {"n": 5 if tf.intraday else 100, "unit": "days"}
+    short = ({"n": 1, "unit": "hours"} if tf.minutes in (5, 10) else
+             {"n": 1 if tf.intraday else 20, "unit": "days"})
+    span = f"{one_day['n']} day{'s' if one_day['n'] > 1 else ''}"
+    out = [
+        {"group": "Longer trend", "parts": [
+            (f"Above {trend['n']}-day average", {"type": "average", "op": "above", **trend}),
+            (f"Below {trend['n']}-day average", {"type": "average", "op": "below", **trend})]},
+        {"group": f"Last {span}", "parts": [
+            ("Price was up", {"type": "change", "op": "rises", "pct": 0, **one_day}),
+            ("Price was down", {"type": "change", "op": "falls", "pct": 0, **one_day})]},
+        {"group": "Price swings", "parts": [
+            ("Wilder than usual", {"type": "swings", "op": "above", "value": 1, **short}),
+            ("Calmer than usual", {"type": "swings", "op": "below", "value": 1, **short})]},
+    ]
+    if tf.intraday:
+        out.append({"group": "Time of day", "parts": [
+            ("Before 11:00", {"type": "time", "from": "09:30", "to": "10:59"}),
+            ("11:00 to 14:00", {"type": "time", "from": "11:00", "to": "14:00"}),
+            ("After 14:00", {"type": "time", "from": "14:01", "to": "16:00"})]})
+    return out
+
+
+def _masks(m: Market, tf: Timeframe, bars: np.ndarray):
+    """(group, name, condition, mask over trades) for every part of every situation."""
+    return [(s["group"], name, c, evaluate(c, m, tf)[0, bars])
+            for s in situations(tf) for name, c in s["parts"]]
+
+
+def breakdown(m: Market, tf: Timeframe, tr: Trades, net: np.ndarray, day: np.ndarray) -> list[dict]:
+    parts = [(g, n, k) for g, n, _, k in _masks(m, tf, tr.buy)]
+    parts += [("How it closed", r[0].upper() + r[1:], tr.reason == i) for i, r in enumerate(REASONS)]
+    out = []
+    for group, name, k in parts:
+        if k.any():
+            s = score(net[k], day[k])
+            half = s.bound(0.975)
+            out.append({"group": group, "name": name, "n": s.n, "mean": s.mean,
+                        "half": half if np.isfinite(half) else None})
+    return out
+
+
+def residual_model(m: Market, tf: Timeframe, tr: Trades, excess, day, use) -> dict | None:
+    """QR regression of the trades' residuals on the situations they opened in."""
+    parts = [p for p in _masks(m, tf, tr.buy)]
+    names, conds, cols = [], [], []
+    for s in situations(tf):
+        mine = [p for p in parts if p[0] == s["group"]]
+        # One part of each split is left out as the baseline; for time of day, the middle.
+        for p in (mine[:1] if len(mine) == 2 else [mine[0], mine[2]]):
+            k = p[3][use]
+            if min(k.sum(), (~k).sum()) >= 10:
+                names.append(p[1])
+                conds.append((p[2], [q[2] for q in mine if q is not p]))
+                cols.append(k.astype(float))
+    y, g = excess[use], day[use]
+    if not cols or len(y) < 40 or len(np.unique(g)) < MIN_DAYS:
+        return None
+    X = np.column_stack([np.ones(len(y)), *cols])
+    if np.linalg.matrix_rank(X) < X.shape[1]:
+        return None
+    b, V = cluster_ols(X, y - y.mean(), g)
+    F, p = wald(b[1:], V[1:, 1:], len(np.unique(g)))
+    t = b[1:] / np.sqrt(np.diag(V)[1:])
+    return {"names": names, "conds": conds, "coef": b[1:], "t": t, "p": p, "n": len(y)}
+
+
+def _without(cond: dict, others: list[dict]) -> dict:
+    """The condition that keeps every trade except those where `cond` held."""
+    if cond["type"] == "time":
+        return {"type": "time", "from": "11:00", "to": "16:00"} if cond["to"] == "10:59" else \
+            {"type": "time", "from": "09:30", "to": "14:00"}
+    return others[0]
+
+
+def suggest(stock: Stock, m: Market, s: dict, tr: Trades, net, excess, day, cost) -> dict:
+    """A change to the strategy that the residuals point to, or the reason there is none."""
+    tf, cut = stock.tf, int(TRAIN_FRAC * len(stock.close))
+    model = residual_model(m, tf, tr, excess, day, tr.sell < cut)
+    out = {"model": None, "change": None}
+    if model is None:
+        return out | {"text": "There are too few trades to look for a pattern in the losses."}
+    out["model"] = {"p": model["p"], "n": model["n"], "rows": [
+        {"name": n, "coef": float(c), "t": float(t)}
+        for n, c, t in zip(model["names"], model["coef"], model["t"])]}
+    if model["p"] >= ALPHA or np.max(np.abs(model["t"])) < 1.96:
+        return out | {"text": "Nothing stands out. The differences between the groups are about "
+                              "as large as chance alone produces, so there is no change to suggest."}
+    i = int(np.argmax(np.abs(model["t"])))
+    cond, others = model["conds"][i]
+    new = cond if model["t"][i] > 0 else _without(cond, others)
+    if new in s["entry"] or len(s["entry"]) >= 6:
+        return out | {"text": "The clearest pattern is one your rules already use."}
+    changed = s | {"entry": s["entry"] + [new]}
+    tr2 = run(changed, m, tf)
+    net2, _ = trade_profits(m, tr2, s["side"], cost)
+    late, late2 = tr.buy >= cut, tr2.buy >= cut
+    if late2.sum() < 10 or late.sum() < 10:
+        return out | {"text": f"One pattern stood out ({describe_condition(new)}), but there are "
+                              "too few later trades to check it."}
+    a, b = float(net[late].mean()), float(net2[late2].mean())
+    out |= {"before": a, "after": b, "n_after": int(late2.sum())}
+    if b <= a:
+        return out | {"text": f"In the first 70% of the history, trades did better when "
+                              f"{describe_condition(new)}. That did not hold up in the last 30%, "
+                              "so it was probably luck."}
+    return out | {"change": changed, "text":
+                  f"Only trade when {describe_condition(new)}. The pattern was found in the first "
+                  "70% of the history and also helped in the last 30%. It is a lead, not proof."}
+
+
+# ---- putting it together ---------------------------------------------------------------
+def equity(m: Market, tr: Trades, side: str, cost: float) -> np.ndarray:
+    """Value of START_MONEY at each bar's close, all in on every trade."""
+    sign, money = (1.0 if side == "buy" else -1.0), START_MONEY
+    out = np.empty(m.close.shape[1])
+    at = 0
+    for b, s in zip(tr.buy, tr.sell):
+        out[at: b + 1] = money
+        px = m.fill[0, b]
+        out[b + 1: s + 1] = money * (1 + sign * (m.close[0, b + 1: s + 1] / px - 1) - cost / 200)
+        money = max(money * (1 + sign * (m.fill[0, s] / px - 1) - cost / 100), 0.0)
+        at = s + 1
+    out[at:] = money
+    if len(tr.sell) and tr.sell[-1] == len(out) - 1:
+        out[-1] = money
+    return out
+
+
+def daily_alpha(eq: np.ndarray, close: np.ndarray, day: np.ndarray) -> dict | None:
+    """QR regression of the strategy's daily returns on the stock's: r = alpha + beta r_stock + e."""
+    last = np.append(np.flatnonzero(np.diff(day)), len(day) - 1)
+    if np.any(eq[last] <= 0):
+        return None
+    y, x = np.diff(eq[last]) / eq[last][:-1], np.diff(close[last]) / close[last][:-1]
+    if len(y) < 20 or y.std() == 0:
+        return None
+    f = fit_ols(np.column_stack([np.ones(len(x)), x]), y, names=("alpha", "beta"))
+    return {"alpha_daily": 100 * float(f.beta[0]), "t": float(np.asarray(f.tvalues)[0]),
+            "beta": float(f.beta[1]), "r2": float(f.rsquared), "days": len(y)}
+
+
+def _pct(x: float) -> str:
+    return f"{x:+.3f}%" if abs(x) < 0.1 else f"{x:+.2f}%"
+
+
+def leaning_on_few(net: np.ndarray) -> str:
+    """A warning when the best 5% of trades (GUESS) made over half of the profit."""
+    k = max(1, round(0.05 * len(net)))
+    share = np.sort(net)[-k:].sum() / net.sum() if net.sum() > 0 else 0.0
+    if share <= 0.5:
+        return ""
+    who = "Its best trade" if k == 1 else f"Its {k} best trades"
+    return (f" Be careful: {who.lower()} made {'more than all' if share > 1 else f'{100 * share:.0f}%'}"
+            " of the profit, so it depends on rare events.")
+
+
+def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float) -> tuple[str, str]:
+    """(headline, explanation) in plain English."""
+    lucky = f"about {100 * v['p']:.0f}%" if v["p"] >= 0.01 else "under 1%"
+    if sc.n == 0:
+        return "No trades", ("These rules never opened a trade in this price history. "
+                             "Try a smaller move or fewer conditions.")
+    many = "" if v["tries"] == 1 else (
+        f" You have tried {v['tries']} strategies on {name}, and the more you try, the likelier "
+        "one looks good by luck, so the bar is higher.")
+    made = (f"It made {sc.n:,} trades averaging {_pct(net)} each after costs.")
+    if v["label"] == "works":
+        return "Works", (f"{made} Luck alone would do this well {lucky} of the time.{many} "
+                         "Past prices are no promise, so practice with pretend money first.")
+    if v["label"] == "fails":
+        if v["why"] != "no edge":
+            why = "It avoided some of the stock's fall, but still lost money after costs."
+        elif gross > 0 >= net:
+            why = f"Before costs it made {_pct(gross)} a trade, and the {cost:g}% cost took all of it."
+        elif net > 0:
+            why = ("Holding the stock for the same amount of time explains most or all of "
+                   "that, so the timing added little or nothing.")
+        else:
+            why = "That is too many trades for bad luck to be hiding a worthwhile profit."
+        return "Doesn't work", f"{made} {why}"
+    need = f" It would take about {v['needed']:,} trades to know." if v["needed"] else ""
+    if v["why"] == "few":
+        plural = "trade" if sc.n == 1 else "trades"
+        return "Not enough trades to tell", (
+            f"It made only {sc.n:,} {plural} on {sc.days:,} days, averaging {_pct(net)} after costs."
+            f"{need} Looser rules or longer price bars give more.")
+    lean = "leans good" if sc.mean > 0 else "leans bad"
+    return "Not enough trades to tell", (
+        f"{made} That {lean}, but luck alone would do this well or better {lucky} of the time."
+        f"{need}{many}")
+
+
+def _thin(T: int, n: int = 500) -> np.ndarray:
+    return np.unique(np.linspace(0, T - 1, min(n, T)).astype(int))
+
+
+def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int = 1,
+                  n_paths: int = N_PATHS, seed: int = 0) -> dict:
+    """The whole test. cost is in % per round trip. Returns a JSON-ready dict."""
+    tf = stock.tf
+    s = clean_strategy(strategy, tf)
+    m = stock.market()
+    tr = run(s, m, tf)
+    net, excess = trade_profits(m, tr, s["side"], cost)
+    day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.close))
+    day = day_of[tr.buy]
+    sc = score(excess, day)
+
+    luck, p_sim, t_luck = None, 1.0, np.array([])
+    if sc.days >= 2:
+        luck = luck_paths(stock, n_paths, seed)
+        tl = run(s, luck, tf)
+        _, xl = trade_profits(luck, tl, s["side"], cost)
+        t_luck = path_scores(xl, tl.row, day_of[tl.buy], n_paths)
+        t_luck = t_luck[np.isfinite(t_luck)]
+        beat = int(np.sum(t_luck >= sc.t))
+        # With no simulated path as good, the t statistic says how small the chance is.
+        p_sim = beat / len(t_luck) if beat else (0.0 if len(t_luck) >= 100 else 1.0)
+    avg = float(net.mean()) if sc.n else 0.0
+    v = verdict(avg, sc, p_sim, cost, tries)
+    title, why = explain(v, stock.name, sc, avg, avg + cost, cost)
+    if v["label"] == "works":
+        why += leaning_on_few(net)
+
+    eq = equity(m, tr, s["side"], cost)
+    hold = START_MONEY * stock.close / stock.close[0]
+    idx = _thin(len(eq))
+    stamp = (lambda i: str(stock.index[i])[:16]) if tf.intraday else (lambda i: str(stock.index[i])[:10])
+    bins = np.linspace(-4, 4, 33)
+    recent = range(max(0, sc.n - 100), sc.n)
+    half = sc.bound(0.975)
+    peak = np.maximum.accumulate(eq)
+    return {
+        "stock": stock.name, "timeframe": tf.key, "strategy": s, "text": describe(s),
+        "cost": cost, "start": stamp(0), "end": stamp(-1),
+        "days": int(day_of[-1] + 1), "bars": len(eq),
+        "verdict": {**v, "title": title if sc.n else "No trades", "text": why},
+        "trades": {"n": sc.n, "days": sc.days, "net": avg, "gross": avg + cost if sc.n else 0.0,
+                   "excess": sc.mean, "half": half if np.isfinite(half) else None,
+                   "win_rate": float(np.mean(net > 0)) if sc.n else None,
+                   "t": sc.t if np.isfinite(sc.t) else None,
+                   "held": float(np.sum(tr.sell - tr.buy) / len(eq)),
+                   "best": float(net.max()) if sc.n else None,
+                   "worst": float(net.min()) if sc.n else None},
+        "money": {"strategy": float(eq[-1]), "hold": float(hold[-1]),
+                  "drawdown": float(100 * np.max(1 - eq / np.maximum(peak, 1e-9)))},
+        "luck": {"n": len(t_luck), "p": p_sim, "edges": bins.tolist(),
+                 "counts": np.histogram(np.clip(t_luck, -4, 4), bins)[0].tolist()},
+        "alpha": daily_alpha(eq, stock.close, day_of),
+        "groups": breakdown(m, tf, tr, net, day),
+        "suggestion": suggest(stock, m, s, tr, net, excess, day, cost) if sc.n else None,
+        "charts": {"times": [stamp(i) for i in idx], "strategy": eq[idx].round(2).tolist(),
+                   "hold": hold[idx].round(2).tolist()},
+        "recent": [{"opened": stamp(min(tr.buy[i], len(eq) - 1)), "closed": stamp(tr.sell[i]),
+                    "in": float(m.fill[0, tr.buy[i]]), "out": float(m.fill[0, tr.sell[i]]),
+                    "net": float(net[i]), "why": REASONS[tr.reason[i]]} for i in reversed(recent)],
+    }
+
+
+test_strategy.__test__ = False  # not a pytest test, despite the name
+
+__all__ = ["Stock", "TIMEFRAMES", "load_stock", "luck_paths", "stock_from_chart", "test_strategy"]
