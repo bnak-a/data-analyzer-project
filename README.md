@@ -7,7 +7,7 @@ trades to tell.
 python app.py     # opens the page in your browser
 ```
 
-It runs your rules on real past prices and on 1,000 simulated price histories (Geometric
+It runs your rules on real past prices, of one stock or many at once, and on 2,000 simulated price histories (Geometric
 Brownian Motion shaped by the stock) where only luck is possible, grades them with QR
 regression, and uses the residuals to show where the strategy loses money. See
 [Test your own strategy](#test-your-own-strategy). The rest of this file is the project log.
@@ -28,8 +28,7 @@ regression, and uses the residuals to show where the strategy loses money. See
 - **Brennan's choices:** pretend money only, never real orders; 5-minute bars by default with
   10-minute as an option; settings come from the first 70% of the history and are checked on
   the last 30%; choose rules in a form first, plain-English input later.
-- **Next:** plain-English strategies, testing one strategy on several stocks at once (more
-  trades, so fewer "can't tell" answers), CSV files in the page, volume conditions, and sending
+- **Next:** plain-English strategies, CSV files in the page, volume conditions, and sending
   a strategy from the page to the pretend-money trader.
 
 ## How it works underneath
@@ -64,7 +63,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 233 tests, ~40 s
+python -m pytest -q                                   # 244 tests, ~40 s
 
 python app.py                                         # test your own strategy in the browser
 
@@ -296,8 +295,13 @@ dividends). `SIM-REVERT`, `SIM-TREND` and `SIM-GBM` are practice stocks that wor
 2. Each trade is scored on its profit beyond the stock's own average drift, so a rising stock is
    not mistaken for a good rule. The average and its error come from a QR regression clustered
    by day.
-3. The same rules run on 1,000 no-edge paths with the stock's volatility pattern, tails, gaps
-   and drift.
+3. The same rules run on 2,000 no-edge paths with the stock's volatility pattern, tails, gaps
+   and drift. Only 1,000 are simulated. The other 1,000 are their mirror images (antithetic
+   paths): Brownian motion is symmetric, so flipping the sign of every shock gives an equally good
+   path, and since volatility depends only on the size of shocks, it needs no new simulation. On
+   4 stocks, 3 bar sizes and 3 rules, 1,000 pairs were worth about 1,930 separate paths. Real
+   shocks are only roughly symmetric: mirrored paths passed the simulated ones' 5% mark 5.0% of
+   the time on average, but between 2.8% and 8.5% for single cases (NVDA at 5 minutes).
 4. **Works** (called "promising" in practice): at least 30 trades on 15 days, a profit after costs, and under a 5% chance of luck
    by both the t statistic and the simulations. **Doesn't work:** no lean towards working, and
    even the hopeful end of the 95% range is too small to matter. **Not enough trades to tell:**
@@ -319,6 +323,21 @@ worth recommending. It also says how long your rules would need to make enough t
 bar size with a longer history when the rules mean the same there. If you test the result, every
 variation searched counts as a try. On 200 simulated histories with nothing to find it called its
 changes better 14 times (7%), and none of those then passed as "promising" or "works".
+
+**Many stocks at once.** Enter several symbols (up to 30), or use one of the two lists. This is the
+best cure for "not enough trades to tell". It answers a different question: whether the rules work
+in general, not on one stock.
+- All trades count together. The money is split equally between the stocks.
+- Stocks move together, so 20 stocks are not 20 times the evidence. Trades that are open at the
+  same time share a cluster, as long as the average trade lasts. The simulated markets share a
+  common part (beta from a QR regression) that turns wild for all stocks at once, as in a crash.
+  On 3,000 markets made from 12 real stocks' days with random signs, 0.4% to 5.8% of no-edge
+  results passed the 5% mark, depending on the rule. Clustering by single days gave up to 11%.
+- Stocks with under 70% of the longest history are left out, and the page says so.
+- A final test uses up the final test of every stock in the group, and the days must be new for all
+  of them. A group test counts as a try for each of its stocks.
+- The list of large companies holds today's winners, which flatters holding them. Profit is measured
+  beyond each stock's own drift, which removes most of that. The sector funds do not have this problem.
 
 **Against the S&P 500.** The page compares $10,000 in your strategy, in the stock and in the SPY fund
 over the same days, with the worst fall of each. Daily prices include dividends, shorter bars do not.

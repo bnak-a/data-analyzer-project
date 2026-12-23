@@ -9,6 +9,8 @@
               fat tails, overnight gaps and drift, but nothing to predict. How often does pure
               luck score as well?
   4. verdict  see verdict() for the exact rules
+     With many stocks (Group), all are simulated together, sharing the market's moves
+     (common_part), so they rise and fall together by luck about as much as they really do.
   5. explain  regress the trades' residuals (QR) on the conditions they were opened in, to show
               where the strategy loses and suggest a filter. The filter comes from the first
               70% of the history and must also help on the last 30%.
@@ -25,6 +27,8 @@ Changing the rules after seeing a result is tuning by hand, so the tests come in
 
 from __future__ import annotations
 
+import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -45,7 +49,7 @@ MIN_TRADES, MIN_DAYS = 30, 15  # GUESS: below this no statistic is trusted
 WORTH = 0.15       # GUESS: smallest average profit worth finding, as a share of the typical
                    # spread between trades. About 275 trades can detect it.
 LEAN = 0.10        # GUESS: a strategy this close to beating luck is not called a failure
-N_PATHS = 1000
+N_PATHS = 1000     # simulated, and each is also used mirrored, so 2,000 are compared with
 TRAIN_FRAC = 0.7   # suggestions come from this share of the history, the rest checks them
 LOCKED = 0.3       # share of the days kept for the final test
 START_MONEY = 10_000.0
@@ -81,6 +85,10 @@ class Stock:
         return np.asarray(self.index.hour * 60 + self.index.minute)
 
     @property
+    def members(self) -> tuple["Stock", ...]:
+        return (self,)
+
+    @property
     def dates(self) -> np.ndarray:
         """Each bar's day, as text such as 2026-12-22."""
         return np.asarray(self.index.strftime("%Y-%m-%d"))
@@ -95,7 +103,59 @@ class Stock:
         return Market(self.close[None], fill[None], self.new_day, self.clock)
 
 
-def lock_bar(stock: Stock, seen_to: str | None = None) -> int:
+@dataclass(frozen=True)
+class Group:
+    """Several stocks on one bar calendar, tested as one. Market rows are the stocks."""
+
+    members: tuple[Stock, ...]
+
+    name = property(lambda self: f"{len(self.members)} stocks")
+    tf = property(lambda self: self.members[0].tf)
+    index = property(lambda self: self.members[0].index)
+    slots = property(lambda self: self.members[0].slots)
+    new_day = property(lambda self: self.members[0].new_day)
+    dates = property(lambda self: self.members[0].dates)
+
+    def before(self, bar: int) -> "Group":
+        return Group(tuple(s.before(bar) for s in self.members))
+
+    def market(self) -> Market:
+        ms = [s.market() for s in self.members]
+        return Market(np.concatenate([m.close for m in ms]), np.concatenate([m.fill for m in ms]),
+                      ms[0].new_day, ms[0].clock)
+
+
+SHORT = 0.7  # GUESS: a stock with less history than this share of the longest is left out
+
+
+def make_group(stocks: list[Stock]) -> tuple[Group, list[dict]]:
+    """(stocks lined up on the bars most of them have, those left out and why). Where a stock
+    lacks a bar its last price stands still."""
+    longest = max(len(s.index) for s in stocks)
+    latest = max(s.index[-1] for s in stocks)
+    keep, out = [], []
+    for s in stocks:
+        if len(s.index) < SHORT * longest:
+            out.append({"name": s.name, "why": f"its prices only start on {s.dates[0]}"
+                        if s.index[0] > min(x.index[0] for x in stocks) else "it lacks many prices"})
+        elif s.index[-1] < latest - pd.Timedelta(days=7):
+            out.append({"name": s.name, "why": f"its prices stop on {s.dates[-1]}"})
+        else:
+            keep.append(s)
+    if len(keep) < 2:
+        raise RuleError("Fewer than two of these stocks have enough price history in common.")
+    bars = pd.concat([pd.Series(1, s.index) for s in keep]).groupby(level=0).sum()
+    first, last = max(s.index[0] for s in keep), min(s.index[-1] for s in keep)
+    index = bars.index[(bars >= len(keep) / 2) & (bars.index >= first) & (bars.index <= last)]
+    lined = []
+    for s in keep:
+        close = pd.Series(s.close, s.index).reindex(index, method="ffill")
+        open_ = pd.Series(s.open, s.index).reindex(index).fillna(close)
+        lined.append(Stock.from_series(s.name, s.tf, close, open_))
+    return Group(tuple(lined)), out
+
+
+def lock_bar(stock: Stock | Group, seen_to: str | None = None) -> int:
     """First bar of the locked days: the last LOCKED share of the days, and never a day up to
     `seen_to`, the end of the last final test. It can be len(close): nothing is locked yet."""
     dates = stock.dates
@@ -146,29 +206,71 @@ def stock_from_chart(ticker: str, tf: Timeframe, chart: dict) -> Stock:
 
 
 # ---- no-edge paths -----------------------------------------------------------------
-def luck_paths(stock: Stock, n_paths: int = N_PATHS, seed=0) -> Market:
-    """GBM paths on the stock's calendar with its volatility pattern, tails and drift, but
-    independent returns, so no rule can predict them. Overnight gaps are drawn from the
-    stock's own nights and are part of the path, because a trade held overnight gets them."""
+def _no_edge(stock: Stock, r: np.ndarray, n_paths: int, seed: list[int]) -> np.ndarray:
+    """(2 * n_paths, T) simulated sums of returns shaped like r, which has 0 at each night: same
+    volatility pattern and tails, independent signs. The second half mirrors the first."""
     tf = stock.tf
-    s = fit_shape(stock.close, stock.slots, stock.new_day, tf.dt, tf.day_bars,
+    s = fit_shape(np.exp(np.cumsum(r)), stock.slots, stock.new_day, tf.dt, tf.day_bars,
                   5 if tf.day_bars > 20 else 1)
-    e = (s.y - s.y.mean()) / s.y.std()
-    zero = np.zeros(1)
+    e, zero = (s.y - s.y.mean()) / s.y.std(), np.zeros(1)
     model = HistoryModel(s.mu, s.sigma, s.season, s.a, s.b, e, zero, zero, zero, 1.0, 0.0, (1,))
-    P = simulate_history(model, stock.close[0], stock.slots, stock.new_day, n_paths,
-                         seed=[seed, 1], dt=tf.dt)
-    lp, fill = np.log(P), np.log(P)
+    return np.log(simulate_history(model, 1.0, stock.slots, stock.new_day, n_paths, seed=seed,
+                                   dt=tf.dt, mirror=True))
+
+
+def _day_returns(stock: Stock) -> np.ndarray:
+    """Log return of each bar, 0 for the first bar of a day."""
+    r = np.diff(np.log(stock.close), prepend=np.log(stock.close[0]))
+    return np.where(stock.new_day, 0.0, r)
+
+
+@dataclass(frozen=True)
+class Common:
+    """What the stocks of a group share: their average return, and simulations of it."""
+
+    r: np.ndarray
+    paths: np.ndarray
+
+
+def common_part(group: Group, n_paths: int = N_PATHS, seed=0) -> Common:
+    r = np.mean([_day_returns(s) for s in group.members], axis=0)
+    return Common(r, _no_edge(group.members[0], r, n_paths, [seed, 3]))
+
+
+def luck_paths(stock: Stock, n_paths: int = N_PATHS, seed=0, common: Common | None = None) -> Market:
+    """2 * n_paths no-edge paths: n_paths simulated, then the mirror image of each. GBM paths on
+    the stock's calendar with its volatility pattern, tails and drift, but independent returns,
+    so no rule can predict them. Overnight gaps are drawn from the stock's own nights and are
+    part of the path, because a trade held overnight gets them.
+
+    With `common`, path i is this stock in simulated market i: beta (a QR regression) times the
+    common part, plus the stock's own part. Turbulence in the common part hits every stock at
+    once, as in a real crash. The own parts and nights use the same moments of history for the
+    same seed, so stocks of one industry also stay together."""
+    tf, r = stock.tf, _day_returns(stock)
+    if common is None:
+        lp = _no_edge(stock, r, n_paths, [seed, 1])
+    else:
+        k = ~stock.new_day
+        f = fit_ols(np.column_stack([np.ones(k.sum()), common.r[k]]), r[k], names=("own", "beta"))
+        own = np.zeros_like(r)
+        own[k] = np.asarray(f.beta)[0] + np.asarray(f.resid)
+        lp = float(f.beta[1]) * common.paths
+        if own.std() > 1e-6 * r.std():  # else it moves exactly with the others
+            lp = lp + _no_edge(stock, own, n_paths, [seed, 1])
+    lp = lp + np.log(stock.close[0])
+    fill = lp
     if tf.intraday:
         nights = np.flatnonzero(stock.new_day)[1:]
         gap = np.log(stock.open[nights] / stock.close[nights - 1])
         first = np.log(stock.close[nights] / stock.open[nights])
         pick = np.random.default_rng([seed, 2]).integers(0, len(nights), (n_paths, len(nights)))
+        both = lambda x: np.concatenate([x[pick], 2 * x.mean() - x[pick]])  # and mirrored
         jump = np.zeros_like(lp)
-        jump[:, nights] = gap[pick] + first[pick]
+        jump[:, nights] = both(gap) + both(first)
         lp = lp + np.cumsum(jump, axis=1)
         fill = lp.copy()
-        fill[:, nights - 1] += gap[pick]
+        fill[:, nights - 1] += both(gap)
     return Market(np.exp(lp), np.exp(fill), stock.new_day, stock.clock)
 
 
@@ -217,6 +319,17 @@ def score(x: np.ndarray, day: np.ndarray) -> Score:
         return Score(n, days, float(np.mean(x)) if n else 0.0, float("inf"), 0.0)
     b, V = cluster_ols(np.ones((n, 1)), x, day)
     return Score(n, days, float(b[0]), float(np.sqrt(V[0, 0])), float(np.std(x, ddof=1)))
+
+
+def periods(stock: Stock | Group, tr: Trades, day_of: np.ndarray) -> tuple[np.ndarray, int]:
+    """(cluster of each trade, its length in days). Trades in one cluster share their luck. One
+    stock holds one trade at a time, so its clusters are days. In a group, trades opened days
+    apart are open together, so clusters are as long as the average trade: with single days, up
+    to 11% of no-edge strategies passed the 5% mark instead of about 5%."""
+    days = 1
+    if len(stock.members) > 1 and len(tr.buy):
+        days = max(1, int(np.ceil(np.mean(day_of[tr.sell] - day_of[tr.buy]))))
+    return day_of[tr.buy] // days, days
 
 
 def path_scores(x: np.ndarray, row: np.ndarray, day: np.ndarray, n_paths: int) -> np.ndarray:
@@ -295,20 +408,21 @@ def situations(tf: Timeframe) -> list[dict]:
     return out
 
 
-def _masks(m: Market, tf: Timeframe, bars: np.ndarray):
+def _masks(m: Market, tf: Timeframe, tr: Trades):
     """(group, name, condition, mask over trades) for every part of every situation."""
-    return [(s["group"], name, c, evaluate(c, m, tf)[0, bars])
+    return [(s["group"], name, c, evaluate(c, m, tf)[tr.row, tr.buy])
             for s in situations(tf) for name, c in s["parts"]]
 
 
-def breakdown(m: Market, tf: Timeframe, tr: Trades, net: np.ndarray, day: np.ndarray) -> list[dict]:
-    parts = [(g, n, k) for g, n, _, k in _masks(m, tf, tr.buy)]
+def breakdown(m: Market, tf: Timeframe, tr: Trades, net: np.ndarray, day: np.ndarray,
+              spread: float = 1.0) -> list[dict]:
+    parts = [(g, n, k) for g, n, _, k in _masks(m, tf, tr)]
     parts += [("How it closed", r[0].upper() + r[1:], tr.reason == i) for i, r in enumerate(REASONS)]
     out = []
     for group, name, k in parts:
         if k.any():
             s = score(net[k], day[k])
-            half = s.bound(0.975)
+            half = spread * s.bound(0.975)
             out.append({"group": group, "name": name, "n": s.n, "mean": s.mean,
                         "half": half if np.isfinite(half) else None})
     return out
@@ -316,7 +430,7 @@ def breakdown(m: Market, tf: Timeframe, tr: Trades, net: np.ndarray, day: np.nda
 
 def residual_model(m: Market, tf: Timeframe, tr: Trades, excess, day, use) -> dict | None:
     """QR regression of the trades' residuals on the situations they opened in."""
-    parts = [p for p in _masks(m, tf, tr.buy)]
+    parts = _masks(m, tf, tr)
     names, conds, cols = [], [], []
     for s in situations(tf):
         mine = [p for p in parts if p[0] == s["group"]]
@@ -349,7 +463,7 @@ def _without(cond: dict, others: list[dict]) -> dict:
 
 def suggest(stock: Stock, m: Market, s: dict, tr: Trades, net, excess, day, cost) -> dict:
     """A change to the strategy that the residuals point to, or the reason there is none."""
-    tf, cut = stock.tf, int(TRAIN_FRAC * len(stock.close))
+    tf, cut = stock.tf, int(TRAIN_FRAC * len(stock.index))
     model = residual_model(m, tf, tr, excess, day, tr.sell < cut)
     out = {"model": None, "change": None}
     if model is None:
@@ -384,8 +498,11 @@ def suggest(stock: Stock, m: Market, s: dict, tr: Trades, net, excess, day, cost
 
 
 # ---- putting it together ---------------------------------------------------------------
-def equity(m: Market, tr: Trades, side: str, cost: float) -> np.ndarray:
-    """Value of START_MONEY at each bar's close, all in on every trade."""
+def equity(m: Market, tr: Trades, side: str, cost: float, row: int = 0) -> np.ndarray:
+    """Value of START_MONEY at each bar's close, all in on every trade of this one stock."""
+    k = tr.row == row
+    m = Market(m.close[row][None], m.fill[row][None], m.new_day, m.clock)
+    tr = Trades(tr.row[k], tr.buy[k], tr.sell[k], tr.reason[k])
     sign, money = (1.0 if side == "buy" else -1.0), START_MONEY
     out = np.empty(m.close.shape[1])
     at = 0
@@ -446,7 +563,7 @@ def leaning_on_few(net: np.ndarray) -> str:
 
 
 def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float,
-            final: bool = False) -> tuple[str, str]:
+            final: bool = False, unit: str = "days") -> tuple[str, str]:
     """(headline, explanation) in plain English."""
     lucky = f"about {100 * v['p']:.0f}%" if v["p"] >= 0.01 else "under 1%"
     if sc.n == 0:
@@ -482,7 +599,7 @@ def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float
     if v["why"] == "few":
         plural = "trade" if sc.n == 1 else "trades"
         return "Not enough trades to tell", (
-            f"It made only {sc.n:,} {plural} on {sc.days:,} days, averaging {_pct(net)} after costs."
+            f"It made only {sc.n:,} {plural} on {sc.days:,} {unit}, averaging {_pct(net)} after costs."
             f"{need} Looser rules or longer price bars give more.")
     lean = "leans good" if sc.mean > 0 else "leans bad"
     return "Not enough trades to tell", (
@@ -499,7 +616,34 @@ def _thin(T: int, n: int = 500) -> np.ndarray:
     return np.unique(np.linspace(0, T - 1, min(n, T)).astype(int))
 
 
-def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int = 1,
+def _luck_scores(stock: Stock | Group, s: dict, cost: float, n_paths: int, seed: int, start: int,
+                 day_of: np.ndarray, period: int) -> np.ndarray:
+    """The t statistic luck gives on each simulated history. For a group, path i of every stock
+    belongs to one simulated market, and their trades are scored together."""
+    common = common_part(stock, n_paths, seed) if len(stock.members) > 1 else None
+
+    def one(member: Stock):
+        luck = luck_paths(member, n_paths, seed, common)
+        tl = run(s, luck, stock.tf, start)
+        _, x = trade_profits(luck.since(start), _shift(tl, start), s["side"], cost)
+        return x, tl.row, day_of[tl.buy] // period
+    with ThreadPoolExecutor(min(4, len(stock.members))) as pool:
+        x, row, day = (np.concatenate(z) for z in zip(*pool.map(one, stock.members)))
+    t = path_scores(x, row, day, 2 * n_paths)
+    return t[np.isfinite(t)]
+
+
+def _by_stock(stock: Stock | Group, tr: Trades, net, excess, eqs, holds) -> list[dict]:
+    out = []
+    for i, s in enumerate(stock.members):
+        k = tr.row == i
+        out.append({"name": s.name, "n": int(k.sum()), "net": float(net[k].mean()) if k.any() else None,
+                    "excess": float(excess[k].mean()) if k.any() else None,
+                    "strategy": float(eqs[i][-1]), "hold": float(holds[i][-1])})
+    return sorted(out, key=lambda r: r["strategy"] - r["hold"], reverse=True)
+
+
+def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, tries: int = 1,
                   n_paths: int = N_PATHS, seed: int = 0, start: int | None = None,
                   sp500: Stock | None = None) -> dict:
     """The whole test. cost is in % per round trip. Returns a JSON-ready dict.
@@ -509,6 +653,8 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
     before it only feed the averages and other conditions. A final test with too few trades for
     a verdict raises RuleError without giving the results away, so it need not be used up.
 
+    For a Group all trades count together, and the money is split equally between the stocks.
+
     `sp500` is an S&P 500 fund's prices, to compare with. Only the days being tested are used."""
     final, start = start is not None, start or 0
     tf = stock.tf
@@ -517,74 +663,83 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
     tr = run(s, m, tf, start)
     part, tp = m.since(start), _shift(tr, start)  # what is graded: all of it, or the locked days
     net, excess = trade_profits(part, tp, s["side"], cost)
-    day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.close))
-    day = day_of[tr.buy]
+    day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.index))
+    day, period = periods(stock, tr, day_of)
+    unit = "days" if period == 1 else f"separate {period}-day periods"
     sc = score(excess, day)
     if final and (sc.n < MIN_TRADES or sc.days < MIN_DAYS):
         raise RuleError(
-            f"On the locked days these rules make only {sc.n} trades on {sc.days} days. A verdict "
-            f"needs {MIN_TRADES} trades on {MIN_DAYS} days. Your final test was not used and the "
+            f"On the locked days these rules make only {sc.n} trades on {sc.days} {unit}. A "
+            f"verdict needs {MIN_TRADES} trades on {MIN_DAYS} {unit}. Your final test was not used and the "
             "results stay hidden. Try rules that trade more often, or longer price bars.")
 
-    luck, p_sim, t_luck = None, 1.0, np.array([])
+    p_sim, t_luck, t_real, spread, many = 1.0, np.array([]), sc.t, 1.0, len(stock.members) > 1
     if sc.days >= 2:
-        luck = luck_paths(stock, n_paths, seed)
-        tl = run(s, luck, tf, start)
-        _, xl = trade_profits(luck.since(start), _shift(tl, start), s["side"], cost)
-        t_luck = path_scores(xl, tl.row, day_of[tl.buy], n_paths)
-        t_luck = t_luck[np.isfinite(t_luck)]
+        t_luck = _luck_scores(stock, s, cost, n_paths, seed, start, day_of, period)
         beat = int(np.sum(t_luck >= sc.t))
         # With no simulated path as good, the t statistic says how small the chance is.
         p_sim = beat / len(t_luck) if beat else (0.0 if len(t_luck) >= 100 else 1.0)
+        if many and len(t_luck) >= 100:
+            # If luck still spreads wider in the simulated markets than the t statistic assumes,
+            # because stocks move together, the error bar grows to match.
+            spread = max(1.0, float(np.std(t_luck)))
+            sc = replace(sc, se=sc.se * spread)
     avg = float(net.mean()) if sc.n else 0.0
     v = verdict(avg, sc, p_sim, cost, tries)
-    title, why = explain(v, stock.name, sc, avg, avg + cost, cost, final)
+    title, why = explain(v, stock.name, sc, avg, avg + cost, cost, final, unit)
     if v["label"] == "works":
         if not final:
             v["label"] = "promising"
         why += leaning_on_few(net)
+    if many:
+        why = re.sub(r"\bthe stock\b", "the stocks", why.replace("the stock's", "the stocks'"))
 
-    eq = equity(part, tp, s["side"], cost)
-    close, index = stock.close[start:], stock.index[start:]
-    hold = START_MONEY * close / close[0]
+    index = stock.index[start:]
+    eqs = [equity(part, tp, s["side"], cost, i) for i in range(len(stock.members))]
+    holds = START_MONEY * part.close / part.close[:, :1]
+    eq, hold = np.mean(eqs, axis=0), holds.mean(axis=0)
     idx = _thin(len(eq))
     stamp = (lambda i: str(index[i])[:16]) if tf.intraday else (lambda i: str(index[i])[:10])
     bins = np.linspace(-4, 4, 33)
-    recent = range(max(0, sc.n - 100), sc.n)
+    recent = np.argsort(tp.sell, kind="stable")[::-1][:100]
     half = sc.bound(0.975)
     n_days = int(day_of[-1] - day_of[start] + 1)
     fund = hold_fund(sp500, index) if sp500 else None
     return {
         "stage": "final" if final else "practice", "seen_to": str(index[-1])[:10],
-        "stock": stock.name, "timeframe": tf.key, "strategy": s, "text": describe(s),
+        "stock": stock.name, "stocks": [x.name for x in stock.members], "timeframe": tf.key, "strategy": s, "text": describe(s),
         "cost": cost, "start": stamp(0), "end": stamp(-1),
         "days": n_days, "bars": len(eq),
         "verdict": {**v, "title": title if sc.n else "No trades", "text": why},
-        "trades": {"n": sc.n, "days": sc.days, "net": avg, "gross": avg + cost if sc.n else 0.0,
+        "trades": {"n": sc.n, "days": sc.days, "period": period, "net": avg, "gross": avg + cost if sc.n else 0.0,
                    "excess": sc.mean, "half": half if np.isfinite(half) else None,
                    "win_rate": float(np.mean(net > 0)) if sc.n else None,
                    "t": sc.t if np.isfinite(sc.t) else None,
-                   "held": float(np.sum(tp.sell - tp.buy) / len(eq)),
+                   "held": float(np.sum(tp.sell - tp.buy) / part.close.size),
                    "best": float(net.max()) if sc.n else None,
                    "worst": float(net.min()) if sc.n else None},
         "money": {"strategy": growth(eq, n_days), "hold": growth(hold, n_days),
                   "sp500": None if fund is None else growth(fund, n_days)},
-        "luck": {"n": len(t_luck), "p": p_sim, "edges": bins.tolist(),
+        "by_stock": _by_stock(stock, tr, net, excess, eqs, holds) if many else None,
+        "luck": {"n": len(t_luck), "p": p_sim, "spread": spread,
+                 "t": t_real if np.isfinite(t_real) else None, "edges": bins.tolist(),
                  "counts": np.histogram(np.clip(t_luck, -4, 4), bins)[0].tolist()},
-        "alpha": daily_alpha(eq, close, day_of[start:]),
-        "groups": breakdown(m, tf, tr, net, day),
+        "alpha": daily_alpha(eq, hold, day_of[start:]),
+        "groups": breakdown(m, tf, tr, net, day, spread),
         "suggestion": suggest(stock, m, s, tr, net, excess, day, cost)
         if sc.n and not final else None,
         "charts": {"times": [stamp(i) for i in idx], "strategy": eq[idx].round(2).tolist(),
                    "hold": hold[idx].round(2).tolist(),
                    "sp500": None if fund is None else fund[idx].round(2).tolist()},
         "recent": [{"opened": stamp(tp.buy[i]), "closed": stamp(tp.sell[i]),
-                    "in": float(m.fill[0, tr.buy[i]]), "out": float(m.fill[0, tr.sell[i]]),
-                    "net": float(net[i]), "why": REASONS[tr.reason[i]]} for i in reversed(recent)],
+                    "stock": stock.members[tr.row[i]].name,
+                    "in": float(m.fill[tr.row[i], tr.buy[i]]),
+                    "out": float(m.fill[tr.row[i], tr.sell[i]]),
+                    "net": float(net[i]), "why": REASONS[tr.reason[i]]} for i in recent],
     }
 
 
 test_strategy.__test__ = False  # not a pytest test, despite the name
 
-__all__ = ["Stock", "TIMEFRAMES", "load_stock", "lock_bar", "luck_paths", "stock_from_chart",
-           "test_strategy"]
+__all__ = ["Group", "Stock", "TIMEFRAMES", "common_part", "load_stock", "lock_bar", "luck_paths",
+           "make_group", "stock_from_chart", "test_strategy"]

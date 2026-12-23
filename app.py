@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.error
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -32,14 +33,15 @@ os.environ["BAR_MINUTES"] = "5"  # the page has its own choice of bar size, per 
 from analysis.attempts import Attempts
 from analysis.better import improve
 from analysis.demo_data import DEMOS
-from analysis.verdict import (MIN_DAYS, MIN_TRADES, Stock, load_stock, lock_bar,
-                              test_strategy)
+from analysis.verdict import (MIN_DAYS, MIN_TRADES, Group, Stock, load_stock, lock_bar,
+                              make_group, test_strategy)
 from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard" / "app.html"
 LOG = HERE / "strategy_log" / "tests.json"
 SP500 = "SPY"  # a fund that holds the S&P 500; its daily prices here include dividends
+MOST = 30      # stocks in one test
 KEEP = 600  # seconds to reuse downloaded prices
 
 
@@ -73,6 +75,13 @@ class Tester:
         self.cache[(ticker, tf.key)] = (time.time(), s)
         return s
 
+    def stocks(self, tickers: list[str], tf) -> tuple[Stock | Group, list[dict]]:
+        """(what to test, which stocks had to be left out and why)."""
+        if len(tickers) == 1:
+            return self.stock(tickers[0], tf), []
+        with ThreadPoolExecutor(4) as pool:  # a few downloads at a time, to be polite to Yahoo
+            return make_group(list(pool.map(lambda t: self.stock(t, tf), tickers)))
+
     def sp500(self, ticker: str, tf) -> tuple[Stock | None, str]:
         """(prices of the S&P 500 fund, why there are none). A test still runs without them."""
         if ticker in DEMOS:
@@ -83,9 +92,14 @@ class Tester:
             return None, f"The S&P 500 comparison is missing. {err}"
 
     def test(self, ask: dict) -> dict:
-        ticker = str(ask.get("ticker", "")).strip().upper()
-        if not re.fullmatch(r"[A-Z0-9.^=-]{1,15}", ticker):
-            raise RuleError("Enter a stock symbol, such as AAPL.")
+        tickers = list(dict.fromkeys(re.split(r"[\s,;]+", str(ask.get("ticker", "")).strip().upper())))
+        for t in tickers:
+            if not re.fullmatch(r"[A-Z0-9.^=-]{1,15}", t):
+                raise RuleError("Enter a stock symbol, such as AAPL, or several with commas between.")
+        if len(tickers) > MOST:
+            raise RuleError(f"Test at most {MOST} stocks at once.")
+        if len(tickers) > 1 and set(tickers) & set(DEMOS):
+            raise RuleError("The SIM- practice stocks can only be tested one at a time.")
         if ask.get("timeframe") not in TIMEFRAMES:
             raise RuleError("Choose a price bar size.")
         tf = TIMEFRAMES[ask["timeframe"]]
@@ -93,36 +107,45 @@ class Tester:
         strategy = clean_strategy(ask.get("strategy"), tf)
         final = ask.get("final") is True
         with self.lock:
-            stock = self.stock(ticker, tf)
+            stock, left_out = self.stocks(tickers, tf)
+            tickers = [s.name for s in stock.members]
+            ticker = tickers[0]
             # Practice stocks never get new days, so their final test can be repeated.
-            seen_to = None if ticker in DEMOS else self.attempts.last_final(ticker, tf.key)
+            seen = {t: None if t in DEMOS else self.attempts.last_final(t, tf.key) for t in tickers}
+            # The final test needs days that are new for every stock. Practice stops before the
+            # locked days of any stock.
+            ticker_seen = max(tickers, key=lambda t: seen[t] or "")
+            seen_to = seen[ticker_seen]
             cut = lock_bar(stock, seen_to)
+            practice = lock_bar(stock, None if None in seen.values() else min(seen.values()))
             days = len(set(stock.dates[cut:]))
             fund, no_fund = self.sp500(ticker, tf)
             if final:
                 if days < MIN_DAYS:
-                    raise RuleError(self.closed(ticker, seen_to, days))
-                tries = self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut])
+                    raise RuleError(self.closed(ticker_seen, seen_to, days))
+                tries = self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut])
                 result = test_strategy(stock, strategy, cost, tries, self.n_paths, start=cut,
                                        sp500=fund)
             else:
-                tries = self.attempts.tries(ticker, tf.key, strategy)
-                result = test_strategy(stock.before(cut), strategy, cost, tries, self.n_paths,
+                tries = self.attempts.tries(tickers, tf.key, strategy)
+                result = test_strategy(stock.before(practice), strategy, cost, tries, self.n_paths,
                                        sp500=fund)
                 hint = result["suggestion"] or {}
-                result["improve"] = improve(stock.before(cut), strategy, cost,
-                                            result["verdict"]["needed"], hint.get("change"))
+                result["improve"] = improve(stock.before(practice), strategy, cost,
+                                            result["verdict"]["needed"], hint.get("change"),
+                                            result["luck"]["spread"])
                 if ticker in DEMOS:
                     result["improve"]["longer"] = None  # they have no hourly or daily prices
                 result["final"] = {
                     "open": days >= MIN_DAYS, "days": days, "once": ticker not in DEMOS,
                     "start": stock.dates[cut] if days else None,
-                    "need": MIN_TRADES, "why": self.closed(ticker, seen_to, days),
+                    "need": MIN_TRADES, "why": self.closed(ticker_seen, seen_to, days),
                     "expect": round(result["trades"]["n"] * days / result["days"]),
-                    "others": self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut]) - 1
+                    "others": self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut]) - 1
                     if days else 0}
+            result["left_out"] = left_out
             if result["money"]["sp500"] is None:
-                result["no_sp500"] = no_fund or (f"The S&P 500 has no prices at the same times as {ticker}, "
+                result["no_sp500"] = no_fund or (f"The S&P 500 has no prices at the same times as {stock.name}, "
                                                  "so they cannot be compared.")
             self.attempts.add(result)
         return result

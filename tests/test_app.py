@@ -169,3 +169,28 @@ def test_a_missing_sp500_does_not_stop_the_test(real, call):
     assert code == 200 and r["money"]["sp500"] is None and "missing" in r["no_sp500"]
     r = json.loads(call("/api/test", ASK)[1])
     assert "made up" in r["no_sp500"] and r["improve"]["longer"] is None
+
+
+def test_many_stocks_at_once_and_their_final_tests(real):
+    code, r = ask(real, ticker="aaa, bbb CCC,aaa")
+    assert code == 200 and r["stock"] == "3 stocks" and r["stocks"] == ["AAA", "BBB", "CCC"]
+    assert len(r["by_stock"]) == 3 and r["left_out"] == []
+    assert ask(real, ticker="BBB")[1]["verdict"]["tries"] == 2  # the group test looked at BBB too
+    assert ask(real, ticker="DDD")[1]["verdict"]["tries"] == 1
+    assert ask(real, ticker="AAA,BBB", final=True)[0] == 200
+    code, no = ask(real, ticker="BBB", final=True)  # used up for each stock in the group
+    assert code == 400 and "BBB" in no["error"] and "already taken" in no["error"]
+    code, no = ask(real, ticker="CCC, BBB", final=True)
+    assert code == 400 and "BBB" in no["error"]
+    # Practice on CCC and BBB still may not show the days that are locked for CCC.
+    r = ask(real, ticker="CCC, BBB")[1]
+    assert not r["final"]["open"] and r["end"] == ask(real, ticker="CCC")[1]["end"]
+    assert ask(real, ticker="CCC", final=True)[0] == 200
+
+
+@pytest.mark.parametrize("ticker, words", [
+    ("AAA, SIM-GBM", "one at a time"), ("AAA, ../x", "stock symbol"),
+    (",".join(f"A{i}" for i in range(31)), "at most 30")])
+def test_group_mistakes_are_explained(real, ticker, words):
+    code, r = ask(real, ticker=ticker)
+    assert code == 400 and words in r["error"]

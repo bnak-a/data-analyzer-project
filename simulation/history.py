@@ -199,11 +199,17 @@ def fit_volume(rel, y, kept) -> VolumeModel:
 
 def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: int, seed=None,
                      signal: bool = False, mu: float | None = None, dt: float = DT,
-                     with_volume: bool = False):
+                     with_volume: bool = False, mirror: bool = False):
     """(n_paths, len(slots)) price paths on the given bar calendar; column 0 is s0.
-    with_volume: return (paths, relative volume) instead, for a model that has volume."""
+    with_volume: return (paths, relative volume) instead, for a model that has volume.
+    mirror: return 2 * n_paths paths. Path n_paths + i is path i reflected: every shock has its
+    sign flipped. Brownian motion is symmetric (-W is as likely as W), so these are equally good
+    no-edge paths, and they need no new simulation: volatility depends on the size of the shocks,
+    not their sign, so only the random part of each log return changes sign, not the drift."""
     if s0 <= 0 or n_paths < 1:
         raise ValueError("s0 and n_paths must be positive")
+    if mirror and (signal or with_volume):
+        raise ValueError("only paths without a signal or volume can be mirrored")
     slots, new_day = np.asarray(slots), np.asarray(new_day)
     T, mu = len(slots), model.mu if mu is None else mu
     rng = np.random.default_rng(seed)
@@ -221,6 +227,7 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
         v = np.zeros((lag + T, n_paths))  # v[lag + t] belongs to bar t
     h = np.ones(n_paths)
     lr = np.zeros((T, n_paths))
+    drift = np.zeros((T, n_paths)) if mirror else None
     for t in range(1, T):
         if new_day[t]:
             if vol is not None:  # no intraday move to react to: use a typical one
@@ -243,8 +250,13 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
                                  + u[t], -V_MAX, V_MAX)
         s = base[t] * np.sqrt(h)
         lr[t] = mu * dt - 0.5 * s * s + s * y
+        if mirror:
+            drift[t] = mu * dt - 0.5 * s * s
         h = np.minimum((1 - model.a - model.b) + model.a * h * y * y + model.b * h, H_MAX)
-    paths = s0 * np.exp(np.cumsum(lr, axis=0)).T
+    log_paths = np.cumsum(lr, axis=0)
+    if mirror:
+        log_paths = np.concatenate([log_paths, 2 * np.cumsum(drift, axis=0) - log_paths], axis=1)
+    paths = s0 * np.exp(log_paths).T
     return (paths, v[lag:].T) if with_volume else paths
 
 

@@ -23,6 +23,9 @@ Conventions:
   on no-edge paths under 5% (test_luck_rarely_passes), and count every strategy tried.
 - analysis/better.py searches variations on practice days only. Report how many it tried, and keep
   counting all of them as tries when its result is tested (Attempts._count).
+- Group tests (verdict.Group) must allow for stocks moving together: cluster with
+  verdict.periods, and simulate with verdict.common_part. A final test uses up every stock in it.
+- luck_paths returns 2 * n_paths paths: the second half mirrors the first (no-signal paths only).
 - app.py locks the last 30% of days (verdict.lock_bar). Practice must never receive those prices,
   only the final test may say "works", and it is taken once per stock and price history. Do not run
   a final test on a real stock for the user, or look at its locked days, unless asked.

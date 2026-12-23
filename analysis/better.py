@@ -22,7 +22,8 @@ import numpy as np
 from trading.rules import (TIMEFRAMES, RuleError, Timeframe, _span, clean_strategy,
                            describe_condition, run)
 
-from .verdict import MIN_TRADES, TRAIN_FRAC, Stock, score, trade_profits
+from .verdict import (MIN_TRADES, TRAIN_FRAC, Group, Stock, periods, score,
+                      trade_profits)
 
 STEPS = 3          # GUESS: more changes than this is a different strategy
 GAIN = 0.25        # GUESS: smallest rise in the t statistic worth a change
@@ -113,16 +114,16 @@ class Tried:
     t_late: float
 
 
-def _try(s: dict, stock: Stock, m, day_of, cost: float) -> Tried:
+def _try(s: dict, stock: Stock | Group, m, day_of, cost: float, spread: float) -> Tried:
     tr = run(s, m, stock.tf)
     net, excess = trade_profits(m, tr, s["side"], cost)
-    cut, day = int(TRAIN_FRAC * len(stock.close)), day_of[tr.buy]
+    cut, day = int(TRAIN_FRAC * len(stock.index)), periods(stock, tr, day_of)[0]
     a, b = tr.sell < cut, tr.buy >= cut
     mean = lambda k: float(net[k].mean()) if k.any() else None
     sc, late = score(excess[a], day[a]), score(excess[b], day[b])
     enough = sc.n >= MIN_EARLY[0] and sc.days >= MIN_EARLY[1] and np.isfinite(sc.t)
     return Tried(len(net), mean(np.ones(len(net), bool)), mean(a), mean(b), int(b.sum()),
-                 (1, sc.t) if enough else (0, sc.n), late.t if np.isfinite(late.t) else 0.0)
+                 (1, sc.t / spread) if enough else (0, sc.n), late.t / spread if np.isfinite(late.t) else 0.0)
 
 
 def _better(new: tuple, old: tuple) -> bool:
@@ -144,21 +145,23 @@ def longer_history(s: dict, tf: Timeframe) -> dict | None:
         return None
 
 
-def improve(stock: Stock, strategy: dict, cost: float, needed: int | None = None,
-            extra: dict | None = None) -> dict:
+def improve(stock: Stock | Group, strategy: dict, cost: float, needed: int | None = None,
+            extra: dict | None = None, spread: float = 1.0) -> dict:
     """Search for changes. `stock` must hold practice days only. `needed` is how many trades the
-    verdict asks for; `extra` is one more strategy to try, the filter the residuals suggest."""
+    verdict asks for; `extra` is one more strategy to try, the filter the residuals suggest;
+    `spread` is how much wider luck spreads than the t statistic assumes (see test_strategy)."""
     tf, m = stock.tf, stock.market()
     s = clean_strategy(strategy, tf)
-    day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.close))
+    day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.index))
     seen: list[dict] = [s]
-    first = now = _try(s, stock, m, day_of, cost)
+    first = now = _try(s, stock, m, day_of, cost, spread)
     best, steps, singles = s, [], []
     for step in range(STEPS):
         options = variations(best, tf)
         if step == 0 and extra:
             options.append((f"Only open when {describe_condition(extra['entry'][-1])}", extra))
-        results = [(text, v, _try(v, stock, m, day_of, cost)) for text, v in options if v not in seen]
+        results = [(text, v, _try(v, stock, m, day_of, cost, spread))
+                   for text, v in options if v not in seen]
         seen += [v for _, v, _ in results]
         if step == 0:
             singles = results

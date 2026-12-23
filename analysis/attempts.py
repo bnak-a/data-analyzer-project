@@ -21,26 +21,36 @@ class Attempts:
 
     @staticmethod
     def _key(item: dict) -> str:
-        return json.dumps([item["stock"], item["timeframe"], item["strategy"]], sort_keys=True)
+        return json.dumps([sorted(Attempts._stocks(item)), item["timeframe"], item["strategy"]],
+                          sort_keys=True)
 
-    def tries(self, stock: str, timeframe: str, strategy: dict) -> int:
-        """Different strategies tried on this stock, counting this one. Testing the same one
+    @staticmethod
+    def _stocks(item: dict) -> list[str]:
+        """The stocks a test used. Tests from before groups existed only say which one."""
+        return item.get("stocks") or [item["stock"]]
+
+    def _on(self, stocks: list[str]) -> list[dict]:
+        """Tests that used any of these stocks, alone or in a group."""
+        return [i for i in self.items if set(self._stocks(i)) & set(stocks)]
+
+    def tries(self, stocks: list[str], timeframe: str, strategy: dict) -> int:
+        """Different strategies tried on any of these stocks, counting this one. Testing the same one
         again, or with another trading cost, is not a new try."""
-        new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
-        return self._count(new, stock, strategy, "")
+        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy})
+        return self._count(new, stocks, strategy, "")
 
-    def _searched(self, stock: str, strategy: dict, since: str) -> int:
+    def _searched(self, stocks: list[str], strategy: dict, since: str) -> int:
         """How many variations were searched to arrive at this strategy, if the tool found it."""
-        return max((i["search"]["tried"] for i in self.items if i.get("search")
-                    and i["stock"] == stock and i["search"]["strategy"] == strategy
+        return max((i["search"]["tried"] for i in self._on(stocks) if i.get("search")
+                    and i["search"]["strategy"] == strategy
                     and self._seen_to(i) >= since), default=0)
 
-    def _count(self, new: str, stock: str, strategy: dict, since: str) -> int:
+    def _count(self, new: str, stocks: list[str], strategy: dict, since: str) -> int:
         """Different strategies that saw days from `since` on, with `new`. One that came out of a
         search brings along every variation it was picked from."""
-        extra = {new: self._searched(stock, strategy, since)}
-        for i in self.items:
-            if i["stock"] == stock and self._seen_to(i) >= since:
+        extra = {new: self._searched(stocks, strategy, since)}
+        for i in self._on(stocks):
+            if self._seen_to(i) >= since:
                 key = self._key(i)
                 extra[key] = max(extra.get(key, 0), i.get("searched", 0))
         return len(extra) + sum(extra.values())
@@ -54,23 +64,23 @@ class Attempts:
         """Last day seen by a final test on this stock's price history, or None. 5- and 10-minute
         bars are the same history, so they share one final test."""
         span = TIMEFRAMES[timeframe].span
-        return max((self._seen_to(i) for i in self.items if i.get("stage") == "final"
-                    and i["stock"] == stock and TIMEFRAMES[i["timeframe"]].span == span), default=None)
+        return max((self._seen_to(i) for i in self._on([stock]) if i.get("stage") == "final"
+                    and TIMEFRAMES[i["timeframe"]].span == span), default=None)
 
-    def looks(self, stock: str, timeframe: str, strategy: dict, since: str) -> int:
-        """Different strategies that have seen this stock on or after the day `since`, counting
+    def looks(self, stocks: list[str], timeframe: str, strategy: dict, since: str) -> int:
+        """Different strategies that have seen any of these stocks on or after the day `since`, counting
         this one. Practice stops before the locked days, but a test at another bar size, or one
         from before the final test existed, may have seen them."""
-        new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
-        return self._count(new, stock, strategy, since)
+        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy})
+        return self._count(new, stocks, strategy, since)
 
     def add(self, result: dict) -> None:
         item = {"when": datetime.now().isoformat(" ", "minutes"),
-                **{k: result[k] for k in ("stock", "timeframe", "strategy", "text", "cost", "stage",
+                **{k: result[k] for k in ("stock", "stocks", "timeframe", "strategy", "text", "cost", "stage",
                                           "seen_to")},
                 "label": result["verdict"]["label"], "title": result["verdict"]["title"],
                 "n": result["trades"]["n"], "net": result["trades"]["net"]}
-        found = self._searched(item["stock"], item["strategy"], "")
+        found = self._searched(item["stocks"], item["strategy"], "")
         if found and item["stage"] == "practice":
             item["searched"] = found
         better = result.get("improve")
