@@ -41,6 +41,7 @@ python dashboard_cli.py --ticker AAPL --bar-minutes 10   # 10-minute bars, any t
 
 python improve_cli.py                                 # refine the rules on ~400 stocks
 python improve_cli.py --volume                        # the same, with trading volume
+python daytime_cli.py                                 # 12 once-a-day ideas on ~3 years (about 7 min)
 python paper_trade.py --ticker AAPL                   # pretend money on live prices
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
 python -m trading.tune_demo                           # tune on GBM paths, score on fresh ones
@@ -57,6 +58,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `analysis/` | Per-stock pipeline: calibrate → simulate → tune → grade → adjust |
 | `dashboard/` | `template.html` (source), `index.html` + `results.json` (generated) |
 | `improve_cli.py` | Refines the short-timeframe rules in rounds on ~400 stocks |
+| `daytime_cli.py` | Tests a dozen once-a-day strategies on ~3 years of prices |
 | `paper_trade.py` | Trades pretend money on live 5-minute prices |
 | `cli.py` | Regression CLI on any CSV |
 | `backtest_cli.py` | Strategy backtest + alpha test on GBM paths |
@@ -218,6 +220,21 @@ With `--volume`, relative volume (volume against the same time of day over the l
 joins in: the learned pattern can depend on it, the simulated paths carry it, rules can trade
 only on heavy or only on light volume, and the residual step and the forecast can use it.
 
+### 10. A dozen different once-a-day strategies (2026-12-23)
+
+`daytime_cli.py` / `analysis/daytime.py` test ideas of a different kind: decide once, at a fixed
+time of day, buy the stocks at one end of a ranking, sell short the other end, and close the
+same day. The 5-minute and hourly closes at those times are the same price, so ~3 years of
+hourly history can judge them instead of 60 days.
+
+- **Walk-forward.** Every 60 days each idea is learned by QR regression, refined on simulated
+  markets and filtered from its residuals, using only earlier days, then trades the next 60.
+- **Simulated markets**, not single stocks: GBM for all stocks at once, sharing market and
+  sector shocks, with each stock's own volatility pattern and no edge.
+- **Luck of the best.** The best of a dozen ideas looks good by chance. All steps are repeated
+  on 200 markets with no edge to see how good. Only an idea that beats that earns the exam.
+- The tests plant an edge and check that it is found, and check that no score uses later prices.
+
 ## Trading pretend money on live prices
 
 ```bash
@@ -270,6 +287,28 @@ volume forecast gained 0.42 bp before a 4 bp cost.
   be worse. The list holds today's large companies, which flatters buying; measuring against
   the average stock removes most of that.
 
+## Once-a-day results (2026-12-23, 417 stocks)
+
+Real days from 2024-07-22 to 2025-12-05 that each plan had not seen, 2 bp cost per position.
+
+| Idea | Positions | Days | Profit per position | t |
+|---|---|---|---|---|
+| Bet against yesterday's move | 14,406 | 343 | +1.9 bp | +1.38 |
+| Bet against the last five days | 14,406 | 343 | +0.8 bp | +0.55 |
+| The other nine stock rankings and combinations | 14,274 to 14,406 | 343 | -2.0 to -0.5 bp | -1.54 to -0.43 |
+| Market direction | 50 | 50 | -13.6 bp | -1.93 |
+| Switching to whichever did best in simulation | 14,406 | 343 | -0.6 bp | -0.38 |
+
+- **None beat luck, so the exam days are still unused.** With no edge anywhere, the best result
+  reaches t = 1.43 in 1 run of 20. The best here had 1.38 (p = 0.06).
+- **Betting against yesterday's move came closest.** It would need about 1,040 trading days,
+  four years, to confirm or reject a 2 bp profit. Free hourly data covers about three.
+- **Improving it from its residuals did not help.** Three versions that trade only the part of
+  the move the market and similar stocks do not explain made +0.2, +0.1 and -1.4 bp. They were
+  tried once and are not in the code, but they count as tries: 15 ideas and one switching rule.
+- The search for a winning strategy stops here. Next is a tool that tests strategies people
+  enter themselves.
+
 ## Latest results (generated 2026-12-22, 2026-09-29 to 2026-12-22, 200 paths, 1 bp cost)
 
 Unseen bars (last 30%, 19 trading days), 12 stocks together: AAPL, NVDA, SPY, TSLA, QQQ, MSFT,
@@ -305,8 +344,8 @@ simulations approved neither short-timeframe rule on any stock here either. Reve
 
 ## Open issues and guesses to revisit
 
-- **The next idea needs new information.** Past prices alone do not cover costs here. Volume
-  did not either. Untested: news or earnings times, holding for days instead of minutes (costs
+- **A winning strategy would need new information.** Past prices alone do not cover costs here,
+  in short-timeframe rules or once-a-day ones. Volume did not either. Untested: news or earnings times, holding for days instead of minutes (costs
   matter less, and decades of daily prices are free), and lower-cost order types.
 - **Little unseen data.** 19 trading days per stock. Yahoo keeps only ~60 days of 5-minute bars;
   paper trading adds genuinely new days, and a longer 5-minute history needs a paid source.

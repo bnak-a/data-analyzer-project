@@ -211,6 +211,9 @@ def exam(path: Path, ap) -> int:
     data = json.loads(path.read_text())
     if "exam" in data or "exam_already_used_by" in data:
         ap.error("the exam days were already used once; testing again on them would not be fair")
+    other = path.parent / "daytime.json"  # daytime_cli.py keeps the same hourly days
+    if other.exists() and {"exam", "exam_already_used_by"} & set(json.loads(other.read_text())):
+        ap.error("daytime_cli.py already used the hourly exam days")
     if not data["picks"]:
         ap.error("no version made money beyond luck in the check period, so there is nothing to test")
     data["exam"] = {}
