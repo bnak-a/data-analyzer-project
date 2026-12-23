@@ -9,7 +9,8 @@ its residuals, adjust it from the residuals, and show effectiveness per stock in
 (dashboard_cli.py -> dashboard/index.html). All work should build toward this.
 
 Conventions:
-- 5-minute bars, 78 per day, annualized mu/sigma; strategy windows are in bars.
+- 5-minute bars, 78 per day (10-minute, 39 per day, with --bar-minutes 10; write windows with
+  bars_for(minutes) or BARS_PER_DAY, never as fixed bar counts), annualized mu/sigma; strategy windows are in bars.
 - Volatility is trading-hours only (overnight gaps dropped).
 - All regressions go through regression.fit_ols (reduced QR).
 - Null paths and refinement paths come from simulation.HistoryModel (history-shaped GBM).

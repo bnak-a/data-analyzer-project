@@ -3,7 +3,7 @@
 Tuning directly on ~40 days of real prices picks whichever setting got lucky on that one
 history. Here the history is used once, to fit simulation.HistoryModel (time-of-day
 volatility, volatility clustering, fat tails and any short-term pattern that stands out from
-noise). The settings are then compared on ~150,000 simulated bars from that model, and the
+noise). The settings are then compared on ~150,000 simulated (half that with 10-minute bars) bars from that model, and the
 winner's expected profit is measured on another ~150,000 it was not picked on.
 
 What this can and cannot do: the paths contain only the predictability the model found in the
@@ -18,15 +18,18 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from simulation import BARS_PER_DAY, BARS_PER_YEAR, HistoryModel, simulate_history
+from simulation import BARS_PER_DAY, BARS_PER_YEAR, HistoryModel, bars_for, simulate_history
 
 from .backtest import returns_from_positions
 from .strategies import (STRATEGIES, Sessions, entry_signal, hold_after, last_signal,
                          move_score)
 from .tune import param_grid
 
-# GUESS: look back 15 to 60 minutes, hold 15 minutes to 2 hours (windows in 5-minute bars).
-REFINE_GRID = param_grid(lookback=[3, 6, 12], entry=[1.0, 1.5, 2.0, 2.5], hold=[3, 6, 12, 24])
+# GUESS: look back 15 to 60 minutes, hold 15 minutes to 2 hours. With
+# 10-minute bars, 15 minutes becomes 20.
+REFINE_GRID = param_grid(lookback=[bars_for(m) for m in (15, 30, 60)],
+                         entry=[1.0, 1.5, 2.0, 2.5],
+                         hold=[bars_for(m) for m in (15, 30, 60, 120)])
 N_PATHS, N_DAYS = 200, 11  # GUESS: day 1 only warms up the volatility window
 MIN_T = 2.0                # GUESS: simulated profit must be this many standard errors above 0
 

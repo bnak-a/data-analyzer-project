@@ -1,6 +1,6 @@
 """One stock, one strategy, end to end.
 
-  1. calibrate GBM mu, sigma from the stock's 5-minute bars     (simulation.calibrate)
+  1. calibrate GBM mu, sigma from the stock's price bars        (simulation.calibrate)
   2. simulate many no-edge paths as long as the stock's history. By default these are GBM
      paths with the stock's own time-of-day volatility, volatility clustering and fat
      tails                                                      (simulation.simulate_history)
@@ -26,8 +26,8 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
-from simulation import (BARS_PER_YEAR, DT, bar_slots, calibrate,
-                        fit_history_model, realism_stats, simulate_gbm, simulate_history)
+from simulation import (BAR_MINUTES, BARS_PER_DAY, BARS_PER_YEAR, DT, bar_slots, bars_for,
+                        calibrate, fit_history_model, realism_stats, simulate_gbm, simulate_history)
 from trading import INTRADAY, REFINE_GRID, STRATEGIES, refine, sessions_from_index
 from trading.backtest import returns_from_positions, sharpe
 from trading.tune import param_grid
@@ -35,11 +35,13 @@ from trading.tune import param_grid
 from .adjust import adjust_positions, fit_residual_model, residual_features
 from .grade import grade
 
-# GUESS: windows in 5-minute bars. 12 = 1 hour, 78 = 1 trading day.
+# GUESS: windows from 30 minutes to 4 days, the same spans of time at either bar size.
+D = BARS_PER_DAY
 GRIDS = {
-    "ma_crossover": param_grid(fast=[6, 12, 24, 48], slow=[48, 78, 156, 312],
+    "ma_crossover": param_grid(fast=[bars_for(m) for m in (30, 60, 120, 240)],
+                               slow=[bars_for(240), D, 2 * D, 4 * D],
                                constraint=lambda fast, slow: fast < slow),
-    "momentum": param_grid(lookback=[6, 12, 24, 78, 156, 312]),
+    "momentum": param_grid(lookback=[*(bars_for(m) for m in (30, 60, 120)), D, 2 * D, 4 * D]),
     "reversion": REFINE_GRID,
     "breakout": REFINE_GRID,
 }
@@ -214,7 +216,8 @@ def evaluate_stock(name: str, bars: pd.Series, strategy: str = "momentum", n_pat
 
     return {
         "stock": name, "source": source, "strategy": strategy,
-        "bars": T, "start": str(bars.index[0])[:16], "end": str(bars.index[-1])[:16],
+        "bars": T, "bar_minutes": BAR_MINUTES,
+        "start": str(bars.index[0])[:16], "end": str(bars.index[-1])[:16],
         "gbm": {"mu": est.mu, "sigma": est.sigma, "mu_se": est.mu_se, "sigma_se": est.sigma_se,
                 "mu_per_bar": est.mu * DT, "sigma_per_bar": est.sigma * np.sqrt(DT)},
         "settings": {"n_paths": n_paths, "null": null, "cost_bps": cost_bps, "seed": seed,

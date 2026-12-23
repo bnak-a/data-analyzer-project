@@ -1,12 +1,19 @@
 """Build the per-stock strategy effectiveness dashboard (dashboard/index.html).
 
     python dashboard_cli.py                         # synthetic SIM-... demo series
-    python dashboard_cli.py --ticker AAPL MSFT      # last 60 days of Yahoo 5-min data
+    python dashboard_cli.py --ticker AAPL MSFT      # last 60 days of Yahoo data, 5-minute bars
     python dashboard_cli.py --csv prices.csv:XYZ    # your own file (Datetime, Close columns)
     python dashboard_cli.py --strategies reversion --paths 500 --cost-bps 2
 
-Open dashboard/index.html in a browser. Raw numbers go to dashboard/results.json.
+    python dashboard_cli.py --ticker AAPL --bar-minutes 10   # 10-minute bars
+
+Open dashboard/index.html in a browser. Raw numbers go to dashboard/results.json. With
+10-minute bars the files are index_10min.html and results_10min.json.
 """
+
+from bar_size import add_bar_option, choose_bar_size
+
+choose_bar_size()  # must run before the project imports below
 
 import argparse
 import json
@@ -24,9 +31,10 @@ import pandas as pd
 from analysis import demo_prices, evaluate_stock
 from analysis.demo_data import DEMOS
 from analysis.pipeline import GRIDS
-from simulation import fetch_prices, load_prices_csv, to_bars
+from simulation import BAR_MINUTES, fetch_prices, load_prices_csv, to_bars
 
 HERE = Path(__file__).resolve().parent
+SUFFIX = "" if BAR_MINUTES == 5 else f"_{BAR_MINUTES}min"
 
 
 def print_pooled(reports) -> None:
@@ -59,8 +67,11 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--cost-bps", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default=str(HERE / "dashboard" / "index.html"))
+    ap.add_argument("--out", default=str(HERE / "dashboard" / f"index{SUFFIX}.html"))
+    add_bar_option(ap)
     a = ap.parse_args(argv)
+    if a.bar_minutes != BAR_MINUTES:
+        ap.error("--bar-minutes must be given on the command line")
 
     series = []  # (name, bars, source)
     for t in a.ticker:
@@ -87,7 +98,7 @@ def main(argv=None) -> int:
     data = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"), "reports": reports}
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.with_name("results.json").write_text(json.dumps(data, default=float))
+    out.with_name(f"results{SUFFIX}.json").write_text(json.dumps(data, default=float))
     html = (HERE / "dashboard" / "template.html").read_text()
     out.write_text(html.replace("/*DATA*/", json.dumps(data, default=float).replace("NaN", "null")))
     print(f"\nwrote {out}")

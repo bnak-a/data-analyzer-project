@@ -1,7 +1,7 @@
 """Pretend-money trading: the same rules as the backtest, run bar by bar on live prices.
 
 There is no broker connection anywhere in this module and it cannot place an order. It keeps
-a pretend account per stock, asks the rule what to hold each time a 5-minute bar completes,
+a pretend account per stock, asks the rule what to hold each time a price bar completes,
 and fills at a price seen AFTER that bar closed, so the test does not trade on a price it
 could not have had.
 """
@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from regression import fit_ols
-from simulation import BARS_PER_DAY, BARS_PER_YEAR, bar_slots, fit_history_model, parse_chart
+from simulation import BARS_PER_DAY, BARS_PER_YEAR, bar_slots, fit_history_model, parse_chart, to_bars
 from trading import INTRADAY, STRATEGIES, refine, sessions_from_index
 
 from .pipeline import trading_hours_only
@@ -148,7 +148,7 @@ def read_quote(chart: dict) -> Quote:
     local = lambda s: pd.Timestamp(s, unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
     now = local(meta["regularMarketTime"])
     reg = meta["currentTradingPeriod"]["regular"]
-    bars = parse_chart(chart)
+    bars = to_bars(parse_chart(chart))
     return Quote(bars[bars.index <= now], float(meta["regularMarketPrice"]), now,
                  local(reg["start"]), local(reg["end"]))
 
@@ -156,7 +156,8 @@ def read_quote(chart: dict) -> Quote:
 def replay(chart: dict, account: Account, strategy: str, days: int, seed: int = 0) -> Plan:
     """Trade the last `days` days as if live: settings fitted only on earlier bars, each
     signal filled at the next bar's opening price."""
-    close, open_ = parse_chart(chart), parse_chart(chart, field="open")
+    close = to_bars(parse_chart(chart))
+    open_ = to_bars(parse_chart(chart, field="open"), how="first")
     dates = close.index.normalize()
     keep = np.unique(dates)[-days:]
     first = int(np.argmax(dates >= keep[0]))

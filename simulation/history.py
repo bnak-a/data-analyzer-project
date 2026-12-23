@@ -12,7 +12,7 @@ so this model keeps the GBM step but makes its inputs change over time:
   h        calm bars follow calm bars, wild bars follow wild ones
   e        resampled standardized shocks, so the simulated tails are as fat as the real ones
   signal   short-term predictability estimated from history by QR regression of y on the last
-           5, 30 and 60 minutes. Off by default.
+           bar, 30 and 60 minutes. Off by default.
 
 With signal=False the shocks are independent with mean zero, so (mu aside) no rule based on
 past prices can have an edge, just as in plain GBM. Those are the "no-edge" paths strategies
@@ -35,14 +35,14 @@ from scipy.signal import lfilter
 
 from regression import fit_ols
 
-from .gbm import BAR_MINUTES, BARS_PER_DAY, DT
+from .gbm import BAR_MINUTES, BARS_PER_DAY, DT, bars_for
 
-SIGNAL_WINDOWS = (1, 6, 12)  # GUESS: 5, 30 and 60 minutes of past returns
+SIGNAL_WINDOWS = (1, bars_for(30), bars_for(60))  # GUESS: last bar, 30 and 60 minutes
 H_MAX = 25.0                 # GUESS: cap on simulated variance, 25x normal (5x volatility)
 
 
 def bar_slots(index) -> tuple[np.ndarray, np.ndarray]:
-    """(slot, new_day) per bar. slot is the bar's position in the day, 0 = first five minutes;
+    """(slot, new_day) per bar. slot is the bar's position in the day, 0 = the first bar;
     new_day marks each day's first bar, whose return is an overnight move."""
     idx = pd.DatetimeIndex(index)
     day = idx.normalize()
@@ -110,11 +110,11 @@ def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
     sigma = r.std(ddof=1) / np.sqrt(dt)
     mu = r.mean() / dt + 0.5 * sigma**2
 
-    # Time-of-day volatility, smoothed over neighbouring bars (GUESS: 5 bars).
+    # Time-of-day volatility, smoothed over neighbouring bars (GUESS: 10 min each side).
     d2 = (r - r.mean()) ** 2
     n = np.bincount(slot, minlength=BARS_PER_DAY).astype(float)
     s2 = np.bincount(slot, weights=d2, minlength=BARS_PER_DAY)
-    w = np.ones(5)
+    w = np.ones(2 * bars_for(10) + 1)
     n_s, s2_s = np.convolve(n, w, "same"), np.convolve(s2, w, "same")
     var = np.where(n_s > 0, s2_s / np.maximum(n_s, 1), d2.mean())
     season = np.sqrt(var / np.average(var, weights=np.maximum(n, 1e-9)))

@@ -1,4 +1,4 @@
-"""Fit the GBM simulator to a real stock: load prices, cut them into 5-minute bars,
+"""Fit the GBM simulator to a real stock: load prices, cut them into bars,
 estimate annualized mu and sigma from intraday returns.
 
 Overnight gaps: the move from one day's last bar to the next day's first bar spans
@@ -69,9 +69,11 @@ def parse_chart(res, interval="5m", name=None, field="close") -> pd.Series:
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 
-def to_bars(prices, minutes=BAR_MINUTES):
-    """Last price in each `minutes`-long bar. Empty bars (market closed) are dropped."""
-    return prices.resample(f"{minutes}min", label="right", closed="right").last().dropna()
+def to_bars(prices, minutes=BAR_MINUTES, how="last"):
+    """Last (or how="first") price in each `minutes`-long bar. Empty bars (market closed) are
+    dropped. A bar still in progress is included, stamped with the time it will end."""
+    bars = prices.resample(f"{minutes}min", label="right", closed="right")
+    return bars.agg(how).dropna()
 
 
 def calibrate(prices, dt=DT, drop_overnight=True):

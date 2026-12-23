@@ -2,15 +2,20 @@
 
     python paper_trade.py --ticker AAPL NVDA             # run during market hours; Ctrl+C to stop
     python paper_trade.py --ticker AAPL --replay 5       # practice on the last 5 days, any time
+    python paper_trade.py --ticker AAPL --bar-minutes 10 # 10-minute bars, separate account
     python paper_trade.py --report                       # results so far
 
 Each start fits the strategy to the stock's last 60 days and refines it on simulated paths.
-Then, whenever a 5-minute bar completes, it decides to hold the stock or cash and fills at
+Then, whenever a 5-minute bar completes (or 10, with --bar-minutes 10), it decides to hold the stock or cash and fills at
 the next price it sees. Everything is in cash before the close. No broker is involved and no
 real order can be placed.
 
 Live results are kept in paper_log/ and continue from one run to the next.
 """
+
+from bar_size import add_bar_option, choose_bar_size
+
+choose_bar_size()  # must run before the project imports below
 
 import argparse
 import json
@@ -21,7 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 from analysis.paper import Account, make_plan, read_quote, replay
-from simulation import fetch_chart, parse_chart
+from simulation import BAR_MINUTES, fetch_chart, parse_chart, to_bars
 from trading import INTRADAY
 
 LOG = Path(__file__).resolve().parent / "paper_log"
@@ -81,7 +86,7 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
             print(f"The market next opens {q.open:%a %b %d at %H:%M} New York time. "
                   "Start this again shortly before then.")
             return
-        history = parse_chart(chart)
+        history = to_bars(parse_chart(chart))
         plans[acc.ticker] = make_plan(history[history.index < q.open], strategy, acc.cost_bps)
         print(describe(acc.ticker, plans[acc.ticker]))
         wait = (q.open - now).total_seconds()
@@ -92,7 +97,7 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
     if wait > 0:
         print(f"Waiting {wait / 60:.0f} minutes for the market to open.")
         time.sleep(wait)
-    print("Trading pretend money. Ctrl+C stops it; results are saved after every bar.\n")
+    print(f"Trading pretend money. Checking every {BAR_MINUTES} minutes. Ctrl+C stops it; results are saved after every bar.\n")
 
     done = set()
     # Stop 20 minutes after the bell even if the feed never sends a closing bar.
@@ -139,7 +144,12 @@ def main(argv=None) -> int:
     ap.add_argument("--cost-bps", type=float, default=1.0, help="cost per buy or sell")
     ap.add_argument("--poll", type=float, default=20.0, help="seconds between price checks")
     ap.add_argument("--log", type=Path, default=LOG)
+    add_bar_option(ap)
     a = ap.parse_args(argv)
+    if a.bar_minutes != BAR_MINUTES:
+        ap.error("--bar-minutes must be given on the command line")
+    if BAR_MINUTES != 5:  # separate accounts, so the two bar sizes can be compared
+        a.log = a.log / f"{BAR_MINUTES}min"
     if a.report:
         files = sorted(a.log.glob("*.json"))
         if not files:

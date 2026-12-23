@@ -7,6 +7,7 @@ import pytest
 import paper_trade
 from analysis import demo_prices
 from analysis.paper import Account, Plan, read_quote, replay, target_position
+from simulation import BAR_MINUTES, BARS_PER_DAY
 
 CLOSE = pd.Timedelta(hours=16)
 PLAN = Plan("reversion", {"lookback": 3, "entry": 1.0, "hold": 3}, 0.0, 0.0, False, "")
@@ -14,7 +15,7 @@ PLAN = Plan("reversion", {"lookback": 3, "entry": 1.0, "hold": 3}, 0.0, 0.0, Fal
 
 def _chart(n_days=30, now=None):
     s = demo_prices("SIM-REVERT", n_days)
-    start = (s.index - pd.Timedelta(minutes=5)).tz_localize("America/New_York")
+    start = (s.index - pd.Timedelta(minutes=BAR_MINUTES)).tz_localize("America/New_York")
     last = s.index[-1].normalize().tz_localize("America/New_York")
     now = s.index[-1].tz_localize("America/New_York") if now is None else now
     return {"meta": {"exchangeTimezoneName": "America/New_York", "regularMarketPrice": 123.0,
@@ -55,7 +56,7 @@ def test_replay_matches_the_backtest_rule_and_ends_days_in_cash():
     a = Account.new("T", 10_000.0, 0.0)
     plan = replay(_chart(), a, "reversion", days=5)
     assert a.trades and a.shares == 0
-    assert len(a.marks) == 5 * 77
+    assert len(a.marks) == 5 * (BARS_PER_DAY - 1)
     assert all(t["bought"][:10] == t["sold"][:10] for t in a.trades)
     card = a.scorecard()
     assert card["trades"] == len(a.trades) and np.isfinite(card["alpha_t"])
@@ -80,8 +81,10 @@ def test_live_session(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(paper_trade.time, "sleep",
                         lambda _: clock.update(i=min(clock["i"] + 1, len(ticks) - 1)))
     paper_trade.main(["--ticker", "T", "--strategy", "reversion", "--log", str(tmp_path)])
-    a = paper_trade.load_account(tmp_path, "T", 0, 0)
-    assert len(a.marks) == 74 and a.shares == 0  # bars 4 to 77; the closing bar is not traded
+    log = tmp_path if BAR_MINUTES == 5 else tmp_path / f"{BAR_MINUTES}min"
+    a = paper_trade.load_account(log, "T", 0, 0)
+    # trades from the 4th bar on; the closing bar is not traded
+    assert len(a.marks) == BARS_PER_DAY - 4 and a.shares == 0
     assert "market has closed" in capsys.readouterr().out
     paper_trade.main(["--report", "--log", str(tmp_path)])
     assert "Pretend money" in capsys.readouterr().out

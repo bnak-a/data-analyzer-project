@@ -4,8 +4,8 @@ Every strategy maps prices (n_paths, T) -> positions (n_paths, T), where positio
 is the weight held from close t to close t+1, decided using prices up to and including t.
 The backtest applies positions[:, t] to the return from t to t+1, so there is no lookahead.
 
-Windows are counted in bars (5 minutes each, 78 a day). GUESS: defaults are a 1-day fast
-and 5-day slow moving average, and a 5-day momentum lookback.
+Windows are counted in bars (5 minutes each, 78 a day, unless 10 is
+chosen). GUESS: defaults are a 1-day fast and 5-day slow moving average, and a 5-day momentum lookback.
 
 GUESS (first version): all strategies are long/flat (weight 0 or 1), never short or levered.
 Until a rule has enough history (e.g. the slow moving average), it holds 0.
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from simulation import BAR_MINUTES, BARS_PER_DAY
+from simulation import BAR_MINUTES, BARS_PER_DAY, bars_for
 
 
 def _as_paths(prices) -> np.ndarray:
@@ -87,8 +87,8 @@ class Sessions:
 
 
 def sessions_from_index(index, today_close: pd.Timedelta | None = None) -> Sessions:
-    """Flat from the close of each day's second-to-last bar (15:55 on a normal day), so the
-    exit can really be traded before the bell.
+    """Flat from the close of each day's second-to-last bar (15:55 on a normal day, 15:50
+    with 10-minute bars), so the exit can really be traded before the bell.
 
     today_close: time of day the market shuts on the last date in the index. Give it for a
     day still in progress, whose last bar so far is not its last bar.
@@ -158,16 +158,16 @@ def entry_signal(score: np.ndarray, strategy: str, entry: float) -> np.ndarray:
         return score < -entry if strategy == "reversion" else score > entry
 
 
-def reversion(prices, lookback: int = 6, entry: float = 2.0, hold: int = 6,
-              sessions: Sessions | None = None) -> np.ndarray:
+def reversion(prices, lookback: int = bars_for(30), entry: float = 2.0,
+              hold: int = bars_for(30), sessions: Sessions | None = None) -> np.ndarray:
     """Buy a sharp drop: long for `hold` bars after the last `lookback` bars fell by more
     than `entry` normal moves."""
     signal = entry_signal(move_score(prices, lookback), "reversion", entry)
     return hold_after(last_signal(signal, sessions), hold, sessions)
 
 
-def breakout(prices, lookback: int = 6, entry: float = 2.0, hold: int = 6,
-             sessions: Sessions | None = None) -> np.ndarray:
+def breakout(prices, lookback: int = bars_for(30), entry: float = 2.0,
+              hold: int = bars_for(30), sessions: Sessions | None = None) -> np.ndarray:
     """Buy a sharp rise: long for `hold` bars after the last `lookback` bars rose by more
     than `entry` normal moves."""
     signal = entry_signal(move_score(prices, lookback), "breakout", entry)

@@ -93,9 +93,11 @@ def test_hold_by_hand():
 
 def test_bar_slots_on_a_half_day():
     idx = demo_prices("SIM-GBM", 2).index
-    idx = idx[:42].append(idx[78:])
+    half = BARS_PER_DAY // 2
+    idx = idx[:half].append(idx[BARS_PER_DAY:])
     slot, new_day = bar_slots(idx)
-    assert slot[41] == 41 and slot[42] == 0 and np.flatnonzero(new_day).tolist() == [0, 42]
+    assert slot[half - 1] == half - 1 and slot[half] == 0
+    assert np.flatnonzero(new_day).tolist() == [0, half]
 
 
 def test_refine_shortcut_matches_the_strategies():

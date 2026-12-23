@@ -6,7 +6,7 @@ strategy with a QR-decomposition regression and its residuals, try to improve th
 from those residuals, and show how effective it is on that stock in a dashboard.
 
 Everything runs on **5-minute bars** of regular trading hours (78 bars a day, 252 days a
-year, so one bar is `dt = 1/19656` of a year). Sections 2 to 6 below describe the first version,
+year, so one bar is `dt = 1/19656` of a year), or on 10-minute bars with `--bar-minutes 10`. Sections 2 to 6 below describe the first version,
 which used 10-minute bars; section 7 covers what changed.
 
 ```
@@ -30,12 +30,14 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 142 tests, ~7 s
+python -m pytest -q                                   # 146 tests, ~15 s
 
 python dashboard_cli.py --demo                        # synthetic SIM-* series, no internet
 python dashboard_cli.py --ticker AAPL NVDA SPY TSLA   # last ~60 days from Yahoo Finance
 python dashboard_cli.py --csv prices.csv:XYZ          # your own file (Datetime, Close)
 # then open dashboard/index.html in a browser
+
+python dashboard_cli.py --ticker AAPL --bar-minutes 10   # 10-minute bars, any tool
 
 python paper_trade.py --ticker AAPL                   # pretend money on live prices
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
@@ -56,6 +58,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `cli.py` | Regression CLI on any CSV |
 | `backtest_cli.py` | Strategy backtest + alpha test on GBM paths |
 | `dashboard_cli.py` | Builds the per-stock dashboard |
+| `bar_size.py` | The `--bar-minutes` option shared by the tools |
 | `data/` | Sample advertising/sales CSVs and `make_samples.py` |
 | `tests/` | pytest suite (statsmodels is used only as a reference in tests) |
 
@@ -181,6 +184,14 @@ independent, so every timing rule loses its costs. The refinement can only explo
 history contains. On the synthetic `SIM-TREND` and `SIM-REVERT` series, which do contain a
 pattern, it approves the right rule and rejects the wrong one.
 
+### 8. Choice of bar size (2026-12-23)
+
+`dashboard_cli.py`, `paper_trade.py` and `backtest_cli.py` take `--bar-minutes 10`; 5 is the
+default. The tuning windows cover the same spans of time at either size (15 minutes becomes 20,
+since it is not a whole number of 10-minute bars). Ten-minute results never overwrite five-minute
+ones: the dashboard goes to `dashboard/index_10min.html` (not committed) and pretend accounts to
+`paper_log/10min/`. To run the tests on 10-minute bars, set `BAR_MINUTES=10`.
+
 ## Trading pretend money on live prices
 
 ```bash
@@ -212,6 +223,19 @@ the 12 stocks, and the unseen bars agree: they lost money on average, though by 
 could explain. The few "Effective" labels are among 48 tests, where 2 or 3 are expected by
 chance. NVDA, rated "Effective" on 10-minute bars against plain GBM on 2026-12-20, is now "No
 edge" (the bars, dates and no-edge paths all changed).
+
+The same stocks on **10-minute bars** (generated 2026-12-23):
+
+| Strategy | Trades | Made money | Average per trade after costs | t of daily average |
+|---|---|---|---|---|
+| reversion | 87 | 57% | +26.5 bp | +1.56 |
+| breakout | 131 | 50% | +3.7 bp | +0.24 |
+| momentum | 304 | 32% | +6.8 bp | +0.54 |
+| MA crossover | 121 | 41% | +31.6 bp | +1.08 |
+
+These look better but none is distinguishable from luck (t would need to be about 2), and the
+simulations approved neither short-timeframe rule on any stock here either. Reversion going from
+-10.9 to +26.5 bp on the same days just by changing the bar size shows how noisy 19 days are.
 
 19 days is short. These results rule out a large edge, not a small one.
 
