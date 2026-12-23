@@ -13,13 +13,19 @@
               where the strategy loses and suggest a filter. The filter comes from the first
               70% of the history and must also help on the last 30%.
 
-A strategy that is typed in is not tuned, so all of the history is a fair test the first time.
-Trying many strategies on one stock is tuning by hand: `tries` raises the bar to match.
+Changing the rules after seeing a result is tuning by hand, so the tests come in two stages:
+
+  practice    on the days before the lock (lock_bar), as often as you like. It can look
+              promising, but it never says "works".
+  final test  on the locked days, which practice never gets to see. Only this can say "works",
+              and app.py allows it once until enough new days have passed.
+
+`tries` raises the bar for every strategy that has already seen the days being tested.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -41,6 +47,7 @@ WORTH = 0.15       # GUESS: smallest average profit worth finding, as a share of
 LEAN = 0.10        # GUESS: a strategy this close to beating luck is not called a failure
 N_PATHS = 1000
 TRAIN_FRAC = 0.7   # suggestions come from this share of the history, the rest checks them
+LOCKED = 0.3       # share of the days kept for the final test
 START_MONEY = 10_000.0
 
 
@@ -73,9 +80,29 @@ class Stock:
     def clock(self) -> np.ndarray:
         return np.asarray(self.index.hour * 60 + self.index.minute)
 
+    @property
+    def dates(self) -> np.ndarray:
+        """Each bar's day, as text such as 2026-12-22."""
+        return np.asarray(self.index.strftime("%Y-%m-%d"))
+
+    def before(self, bar: int) -> "Stock":
+        """The stock as it was known just before this bar: later prices are gone, not hidden."""
+        return replace(self, index=self.index[:bar], close=self.close[:bar], open=self.open[:bar],
+                       slots=self.slots[:bar], new_day=self.new_day[:bar])
+
     def market(self) -> Market:
         fill = np.append(self.open[1:], self.close[-1])
         return Market(self.close[None], fill[None], self.new_day, self.clock)
+
+
+def lock_bar(stock: Stock, seen_to: str | None = None) -> int:
+    """First bar of the locked days: the last LOCKED share of the days, and never a day up to
+    `seen_to`, the end of the last final test. It can be len(close): nothing is locked yet."""
+    dates = stock.dates
+    days = np.unique(dates)
+    first = days[int(np.ceil((1 - LOCKED) * len(days)))]
+    cut = int(np.searchsorted(dates, first))
+    return max(cut, int(np.searchsorted(dates, seen_to, side="right"))) if seen_to else cut
 
 
 def load_stock(ticker: str, tf: Timeframe) -> Stock:
@@ -348,12 +375,12 @@ def suggest(stock: Stock, m: Market, s: dict, tr: Trades, net, excess, day, cost
     a, b = float(net[late].mean()), float(net2[late2].mean())
     out |= {"before": a, "after": b, "n_after": int(late2.sum())}
     if b <= a:
-        return out | {"text": f"In the first 70% of the history, trades did better when "
+        return out | {"text": f"In the first 70% of the practice days, trades did better when "
                               f"{describe_condition(new)}. That did not hold up in the last 30%, "
                               "so it was probably luck."}
     return out | {"change": changed, "text":
                   f"Only trade when {describe_condition(new)}. The pattern was found in the first "
-                  "70% of the history and also helped in the last 30%. It is a lead, not proof."}
+                  "70% of the practice days and also helped in the last 30%. It is a lead, not proof."}
 
 
 # ---- putting it together ---------------------------------------------------------------
@@ -402,18 +429,27 @@ def leaning_on_few(net: np.ndarray) -> str:
             " of the profit, so it depends on rare events.")
 
 
-def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float) -> tuple[str, str]:
+def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float,
+            final: bool = False) -> tuple[str, str]:
     """(headline, explanation) in plain English."""
     lucky = f"about {100 * v['p']:.0f}%" if v["p"] >= 0.01 else "under 1%"
     if sc.n == 0:
         return "No trades", ("These rules never opened a trade in this price history. "
                              "Try a smaller move or fewer conditions.")
-    many = "" if v["tries"] == 1 else (
+    others = v["tries"] - 1
+    many = "" if not others else (
+        f" {others} other {'strategy' if others == 1 else 'strategies'} you tried on {name} had "
+        "already seen some of these days, so the bar is higher.") if final else (
         f" You have tried {v['tries']} strategies on {name}, and the more you try, the likelier "
         "one looks good by luck, so the bar is higher.")
     made = (f"It made {sc.n:,} trades averaging {_pct(net)} each after costs.")
     if v["label"] == "works":
-        return "Works", (f"{made} Luck alone would do this well {lucky} of the time.{many} "
+        if not final:
+            return "Promising", (f"{made} Luck alone would do this well {lucky} of the time.{many} "
+                                 "This is practice: only the final test, on the locked days, can "
+                                 "say it works.")
+        return "Works", (f"On the locked days, it made {sc.n:,} trades averaging {_pct(net)} each "
+                         f"after costs. Luck alone would do this well {lucky} of the time.{many} "
                          "Past prices are no promise, so practice with pretend money first.")
     if v["label"] == "fails":
         if v["why"] != "no edge":
@@ -438,27 +474,44 @@ def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float
         f"{need}{many}")
 
 
+def _shift(tr: Trades, start: int) -> Trades:
+    """The same trades, counting bars from `start`."""
+    return Trades(tr.row, tr.buy - start, tr.sell - start, tr.reason)
+
+
 def _thin(T: int, n: int = 500) -> np.ndarray:
     return np.unique(np.linspace(0, T - 1, min(n, T)).astype(int))
 
 
 def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int = 1,
-                  n_paths: int = N_PATHS, seed: int = 0) -> dict:
-    """The whole test. cost is in % per round trip. Returns a JSON-ready dict."""
+                  n_paths: int = N_PATHS, seed: int = 0, start: int | None = None) -> dict:
+    """The whole test. cost is in % per round trip. Returns a JSON-ready dict.
+
+    Without `start` this is practice on all of `stock`, so pass stock.before(lock_bar(stock)).
+    With `start` it is the final test: only trades opened from that bar on count, and the bars
+    before it only feed the averages and other conditions. A final test with too few trades for
+    a verdict raises RuleError without giving the results away, so it need not be used up."""
+    final, start = start is not None, start or 0
     tf = stock.tf
     s = clean_strategy(strategy, tf)
     m = stock.market()
-    tr = run(s, m, tf)
-    net, excess = trade_profits(m, tr, s["side"], cost)
+    tr = run(s, m, tf, start)
+    part, tp = m.since(start), _shift(tr, start)  # what is graded: all of it, or the locked days
+    net, excess = trade_profits(part, tp, s["side"], cost)
     day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.close))
     day = day_of[tr.buy]
     sc = score(excess, day)
+    if final and (sc.n < MIN_TRADES or sc.days < MIN_DAYS):
+        raise RuleError(
+            f"On the locked days these rules make only {sc.n} trades on {sc.days} days. A verdict "
+            f"needs {MIN_TRADES} trades on {MIN_DAYS} days. Your final test was not used and the "
+            "results stay hidden. Try rules that trade more often, or longer price bars.")
 
     luck, p_sim, t_luck = None, 1.0, np.array([])
     if sc.days >= 2:
         luck = luck_paths(stock, n_paths, seed)
-        tl = run(s, luck, tf)
-        _, xl = trade_profits(luck, tl, s["side"], cost)
+        tl = run(s, luck, tf, start)
+        _, xl = trade_profits(luck.since(start), _shift(tl, start), s["side"], cost)
         t_luck = path_scores(xl, tl.row, day_of[tl.buy], n_paths)
         t_luck = t_luck[np.isfinite(t_luck)]
         beat = int(np.sum(t_luck >= sc.t))
@@ -466,40 +519,45 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
         p_sim = beat / len(t_luck) if beat else (0.0 if len(t_luck) >= 100 else 1.0)
     avg = float(net.mean()) if sc.n else 0.0
     v = verdict(avg, sc, p_sim, cost, tries)
-    title, why = explain(v, stock.name, sc, avg, avg + cost, cost)
+    title, why = explain(v, stock.name, sc, avg, avg + cost, cost, final)
     if v["label"] == "works":
+        if not final:
+            v["label"] = "promising"
         why += leaning_on_few(net)
 
-    eq = equity(m, tr, s["side"], cost)
-    hold = START_MONEY * stock.close / stock.close[0]
+    eq = equity(part, tp, s["side"], cost)
+    close, index = stock.close[start:], stock.index[start:]
+    hold = START_MONEY * close / close[0]
     idx = _thin(len(eq))
-    stamp = (lambda i: str(stock.index[i])[:16]) if tf.intraday else (lambda i: str(stock.index[i])[:10])
+    stamp = (lambda i: str(index[i])[:16]) if tf.intraday else (lambda i: str(index[i])[:10])
     bins = np.linspace(-4, 4, 33)
     recent = range(max(0, sc.n - 100), sc.n)
     half = sc.bound(0.975)
     peak = np.maximum.accumulate(eq)
     return {
+        "stage": "final" if final else "practice", "seen_to": str(index[-1])[:10],
         "stock": stock.name, "timeframe": tf.key, "strategy": s, "text": describe(s),
         "cost": cost, "start": stamp(0), "end": stamp(-1),
-        "days": int(day_of[-1] + 1), "bars": len(eq),
+        "days": int(day_of[-1] - day_of[start] + 1), "bars": len(eq),
         "verdict": {**v, "title": title if sc.n else "No trades", "text": why},
         "trades": {"n": sc.n, "days": sc.days, "net": avg, "gross": avg + cost if sc.n else 0.0,
                    "excess": sc.mean, "half": half if np.isfinite(half) else None,
                    "win_rate": float(np.mean(net > 0)) if sc.n else None,
                    "t": sc.t if np.isfinite(sc.t) else None,
-                   "held": float(np.sum(tr.sell - tr.buy) / len(eq)),
+                   "held": float(np.sum(tp.sell - tp.buy) / len(eq)),
                    "best": float(net.max()) if sc.n else None,
                    "worst": float(net.min()) if sc.n else None},
         "money": {"strategy": float(eq[-1]), "hold": float(hold[-1]),
                   "drawdown": float(100 * np.max(1 - eq / np.maximum(peak, 1e-9)))},
         "luck": {"n": len(t_luck), "p": p_sim, "edges": bins.tolist(),
                  "counts": np.histogram(np.clip(t_luck, -4, 4), bins)[0].tolist()},
-        "alpha": daily_alpha(eq, stock.close, day_of),
+        "alpha": daily_alpha(eq, close, day_of[start:]),
         "groups": breakdown(m, tf, tr, net, day),
-        "suggestion": suggest(stock, m, s, tr, net, excess, day, cost) if sc.n else None,
+        "suggestion": suggest(stock, m, s, tr, net, excess, day, cost)
+        if sc.n and not final else None,
         "charts": {"times": [stamp(i) for i in idx], "strategy": eq[idx].round(2).tolist(),
                    "hold": hold[idx].round(2).tolist()},
-        "recent": [{"opened": stamp(min(tr.buy[i], len(eq) - 1)), "closed": stamp(tr.sell[i]),
+        "recent": [{"opened": stamp(tp.buy[i]), "closed": stamp(tp.sell[i]),
                     "in": float(m.fill[0, tr.buy[i]]), "out": float(m.fill[0, tr.sell[i]]),
                     "net": float(net[i]), "why": REASONS[tr.reason[i]]} for i in reversed(recent)],
     }
@@ -507,4 +565,5 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
 
 test_strategy.__test__ = False  # not a pytest test, despite the name
 
-__all__ = ["Stock", "TIMEFRAMES", "load_stock", "luck_paths", "stock_from_chart", "test_strategy"]
+__all__ = ["Stock", "TIMEFRAMES", "load_stock", "lock_bar", "luck_paths", "stock_from_chart",
+           "test_strategy"]

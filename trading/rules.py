@@ -90,6 +90,11 @@ class Market:
     new_day: np.ndarray  # (T,) True on each day's first bar
     clock: np.ndarray    # (T,) minutes since midnight at the bar's end
 
+    def since(self, start: int) -> "Market":
+        """The same paths from bar `start` on."""
+        return Market(self.close[:, start:], self.fill[:, start:], self.new_day[start:],
+                      self.clock[start:])
+
     @property
     def flat(self) -> np.ndarray:
         """True from each day's second-to-last bar, where a day-only rule must get out."""
@@ -315,11 +320,13 @@ def evaluate(c: dict, m: Market, tf: Timeframe) -> np.ndarray:
         return a > b if c["op"] == "above" else a < b
 
 
-def run(s: dict, m: Market, tf: Timeframe) -> Trades:
-    """Every trade a cleaned strategy makes on every path."""
+def run(s: dict, m: Market, tf: Timeframe, start: int = 0) -> Trades:
+    """Every trade a cleaned strategy makes on every path. Nothing opens before bar `start`, but
+    the conditions there may look back at the bars before it."""
     n, T = m.close.shape
     ex, side = s["exit"], 1.0 if s["side"] == "buy" else -1.0
     enter = np.logical_and.reduce([evaluate(c, m, tf) for c in s["entry"]])
+    enter[:, :start] = False
     leave = np.logical_or.reduce([evaluate(c, m, tf) for c in ex["when"]]) if ex["when"] else None
     flat = m.flat if ex["end_of_day"] else np.zeros(T, bool)
     hold = tf.bars(ex["hold"], "Time held") if ex["hold"] else None

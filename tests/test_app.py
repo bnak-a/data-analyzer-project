@@ -4,11 +4,14 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 
+import pandas as pd
 import pytest
 
 import app
+from analysis.verdict import load_stock
 from simulation import BAR_MINUTES
 
 ASK = {"ticker": "sim-gbm", "timeframe": "5m" if BAR_MINUTES == 5 else "10m", "cost": "0.02",
@@ -71,3 +74,64 @@ def test_unknown_stock_is_explained(call):
 def test_other_web_sites_cannot_use_it(call):
     assert call("/api/test", ASK, Origin="https://evil.example")[0] == 403
     assert call("/api/history", Host="evil.example")[0] == 403
+
+
+EASY = {**ASK, "ticker": "TEST", "strategy": {**ASK["strategy"], "entry": [
+    {"type": "change", "op": "falls", "pct": 0.1, "n": 10, "unit": "minutes"}]}}
+
+
+@pytest.fixture
+def real(call):
+    """The page with a stock that is not a SIM- one, so its final test can be used up."""
+    call.tester.load = lambda ticker, tf: replace(load_stock("SIM-GBM", tf), name=ticker)
+    return call
+
+
+def ask(call, **change):
+    code, body = call("/api/test", {**EASY, **change})
+    return code, json.loads(body)
+
+
+def test_final_test_is_taken_once_and_reopens_with_new_days(real):
+    code, r = ask(real)
+    assert code == 200 and r["stage"] == "practice" and r["final"]["open"]
+    assert r["end"][:10] < r["final"]["start"] and r["final"]["days"] == 18
+    code, f = ask(real, final=True)
+    assert code == 200 and f["stage"] == "final" and f["start"][:10] == r["final"]["start"]
+    assert ask(real, final=True)[0] == 400
+    # Another strategy, or 5- against 10-minute bars, cannot get around it.
+    short = {**EASY["strategy"], "side": "short"}
+    code, no = ask(real, final=True, strategy=short)
+    assert code == 400 and "already taken" in no["error"]
+    code, no = ask(real, final=True, timeframe="10m")
+    assert code == 400 and "already taken" in no["error"]
+    # The used days are now practice days, and the log keeps both tests.
+    after = ask(real)[1]
+    assert after["end"] == f["end"] and not after["final"]["open"]
+    assert [h["stage"] for h in json.loads(real("/api/history")[1])] == ["practice", "final"]
+    # Twenty new trading days later there is something unseen again.
+    now = real.tester.load
+    def later(ticker, tf):
+        s = now(ticker, tf)
+        return replace(s, index=s.index + pd.offsets.BDay(20))
+    real.tester.load = later
+    real.tester.cache.clear()
+    code, again = ask(real, final=True)
+    assert code == 200 and again["start"] > f["end"]
+
+
+def test_final_test_counts_strategies_that_saw_the_locked_days(real):
+    old = {"when": "2030-01-01 10:00", "stock": "TEST", "timeframe": "1d", "strategy": {"old": 1}}
+    real.tester.attempts.items = [old, {**old, "strategy": {"old": 2}}, {**old, "stock": "X"}]
+    r = ask(real)[1]
+    assert r["final"]["others"] == 2
+    assert ask(real, strategy={**EASY["strategy"], "side": "short"})[1]["final"]["others"] == 2
+    f = ask(real, final=True)[1]["verdict"]  # practice at this price history does not count
+    assert f["tries"] == 3 and f["alpha"] == pytest.approx(0.05 / 3)
+
+
+def test_final_test_with_too_few_trades_is_not_used_up(real):
+    rare = {**EASY["strategy"], "entry": [{**EASY["strategy"]["entry"][0], "pct": 5}]}
+    code, r = ask(real, final=True, strategy=rare)
+    assert code == 400 and "was not used" in r["error"]
+    assert ask(real, final=True)[0] == 200

@@ -8,7 +8,7 @@ import pytest
 
 from analysis.demo_data import demo_prices
 from analysis.improve import grade_trades
-from analysis.verdict import (Score, Stock, load_stock, luck_paths, path_scores, stock_from_chart,
+from analysis.verdict import (Score, Stock, load_stock, lock_bar, luck_paths, path_scores, stock_from_chart,
                               test_strategy as check, leaning_on_few, trade_profits, verdict)
 from simulation import BAR_MINUTES
 from trading.rules import TIMEFRAMES, RuleError, Trades, clean_strategy, run
@@ -22,20 +22,33 @@ DIP = {"side": "buy", "entry": [{"type": "change", "op": "falls", "pct": 0.2, **
 def test_finds_a_planted_edge_and_rejects_its_opposite():
     stock = load_stock("SIM-REVERT", TF)
     good = check(stock, DIP, n_paths=200)
-    assert good["verdict"]["label"] == "works" and good["luck"]["p"] < 0.01
+    assert good["verdict"]["label"] == "promising" and good["luck"]["p"] < 0.01
     # The price bounces after a fall, so shorting the fall must fail.
     assert check(stock, {**DIP, "side": "short"}, n_paths=200)["verdict"]["label"] == "fails"
 
 
-def test_luck_rarely_passes():
+def test_final_test_usually_confirms_a_planted_edge():
+    """18 locked days are few, so an unlucky stretch may leave it undecided, but not often."""
+    labels = []
+    for seed in range(10):
+        p = demo_prices("SIM-REVERT", 60, seed=seed)
+        stock = Stock.from_series("PLANT", TF, p, p.shift(1).bfill())
+        r = check(stock, DIP, n_paths=100, start=lock_bar(stock))
+        assert r["suggestion"] is None  # no more adjusting after the final test
+        labels.append(r["verdict"]["label"])
+    assert labels.count("works") >= 6 and "fails" not in labels
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_luck_rarely_passes(final):
     stock = load_stock("SIM-GBM", TF)
     luck = luck_paths(stock, 40, seed=5)
     labels = []
     for i in range(40):
         open_ = np.append(luck.close[i, 0], luck.fill[i, :-1])
         labels.append(check(replace(stock, close=luck.close[i], open=open_), DIP, n_paths=100,
-                            seed=i)["verdict"]["label"])
-    assert labels.count("works") <= 5  # 5% expected at most; 6 of 40 has a 1% chance
+                            seed=i, start=lock_bar(stock) if final else None)["verdict"]["label"])
+    assert labels.count("works" if final else "promising") <= 5  # 5% expected at most; 6 of 40 has a 1% chance
 
 
 def test_trying_more_strategies_raises_the_bar():
@@ -161,3 +174,56 @@ def test_warns_when_a_few_trades_made_the_profit():
     even = np.full(40, 0.5)
     assert leaning_on_few(even) == ""
     assert "2 best trades" in leaning_on_few(np.where(np.arange(40) < 2, 20.0, 0.1))
+
+
+# ---- the locked days ---------------------------------------------------------------
+def test_the_last_30_percent_of_days_are_locked():
+    stock = load_stock("SIM-GBM", TF)
+    cut = lock_bar(stock)
+    assert stock.new_day[cut] and len(set(stock.dates[cut:])) == 18
+    last = stock.dates[-1]
+    assert lock_bar(stock, last) == len(stock.close)  # just taken: nothing is unseen
+    assert lock_bar(stock, stock.dates[0]) == cut     # taken long ago: the usual lock
+    assert stock.dates[lock_bar(stock, stock.dates[cut])] > stock.dates[cut]
+
+
+def _other_prices(stock, bars):
+    """The same stock with different prices on the chosen bars."""
+    lift = np.where(bars, 1 + 0.05 * np.sin(np.arange(len(stock.close))), 1.0)
+    return replace(stock, close=stock.close * lift, open=stock.open * lift)
+
+
+def test_practice_cannot_see_locked_prices():
+    stock = load_stock("SIM-REVERT", TF)
+    cut = lock_bar(stock)
+    other = _other_prices(stock, np.arange(len(stock.close)) >= cut)
+    a, b = (check(s.before(cut), DIP, n_paths=20) for s in (stock, other))
+    assert a == b and a["stage"] == "practice" and a["seen_to"] < stock.dates[cut]
+
+
+def test_final_test_grades_only_locked_days():
+    stock = load_stock("SIM-REVERT", TF)
+    cut = lock_bar(stock)
+    r = check(stock, DIP, n_paths=20, start=cut)
+    assert r["stage"] == "final" and r["days"] == 18 and r["start"][:10] == stock.dates[cut]
+    assert min(t["opened"] for t in r["recent"]) >= r["start"]
+    other = check(_other_prices(stock, np.arange(len(stock.close)) < cut - 1), DIP, n_paths=20,
+                  start=cut)
+    assert other["trades"] == r["trades"] and other["money"] == r["money"]
+
+
+def test_final_test_uses_earlier_days_for_averages():
+    """A 5-day average exists on the first locked bar, since the days before it are known."""
+    stock = load_stock("SIM-GBM", TF)
+    s = clean_strategy({**DIP, "entry": [{"type": "average", "op": "above", "n": 5,
+                                          "unit": "days"}]}, TF)
+    cut = lock_bar(stock)
+    opened = run(s, stock.market(), TF, cut).buy
+    assert opened.min() >= cut and opened.min() < cut + 5 * TF.day_bars
+
+
+def test_final_test_with_too_few_trades_hides_the_results():
+    rare = {**DIP, "entry": [{"type": "change", "op": "falls", "pct": 0.6, **STEP}]}
+    stock = load_stock("SIM-GBM", TF)
+    with pytest.raises(RuleError, match="was not used"):
+        check(stock, rare, n_paths=20, start=lock_bar(stock))

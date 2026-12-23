@@ -1,7 +1,8 @@
 """Remembers every strategy tried, in a JSON file on this computer.
 
 The more strategies are tried on one stock, the likelier one looks good by luck, so the verdict
-needs to know how many there have been.
+needs to know how many there have been. It also remembers which days each one saw, so a final test
+is only taken once on the same days.
 """
 
 from __future__ import annotations
@@ -9,6 +10,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+
+from trading.rules import TIMEFRAMES
 
 
 class Attempts:
@@ -26,12 +29,34 @@ class Attempts:
         new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
         return len({self._key(i) for i in self.items if i["stock"] == stock} | {new})
 
+    @staticmethod
+    def _seen_to(item: dict) -> str:
+        """Last day a test saw. Tests from before the final test existed saw every day."""
+        return item.get("seen_to") or item["when"][:10]
+
+    def last_final(self, stock: str, timeframe: str) -> str | None:
+        """Last day seen by a final test on this stock's price history, or None. 5- and 10-minute
+        bars are the same history, so they share one final test."""
+        span = TIMEFRAMES[timeframe].span
+        return max((self._seen_to(i) for i in self.items if i.get("stage") == "final"
+                    and i["stock"] == stock and TIMEFRAMES[i["timeframe"]].span == span), default=None)
+
+    def looks(self, stock: str, timeframe: str, strategy: dict, since: str) -> int:
+        """Different strategies that have seen this stock on or after the day `since`, counting
+        this one. Practice stops before the locked days, but a test at another bar size, or one
+        from before the final test existed, may have seen them."""
+        new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
+        return len({self._key(i) for i in self.items
+                    if i["stock"] == stock and self._seen_to(i) >= since} | {new})
+
     def add(self, result: dict) -> None:
         item = {"when": datetime.now().isoformat(" ", "minutes"),
-                **{k: result[k] for k in ("stock", "timeframe", "strategy", "text", "cost")},
+                **{k: result[k] for k in ("stock", "timeframe", "strategy", "text", "cost", "stage",
+                                          "seen_to")},
                 "label": result["verdict"]["label"], "title": result["verdict"]["title"],
                 "n": result["trades"]["n"], "net": result["trades"]["net"]}
-        self.items = [i for i in self.items if self._key(i) != self._key(item)] + [item]
+        self.items = [i for i in self.items if self._key(i) != self._key(item)
+                      or i.get("stage") != item["stage"]] + [item]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.items, indent=1))

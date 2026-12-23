@@ -21,6 +21,9 @@ Conventions:
   (TIMEFRAMES) and includes overnight gaps, because a trade held overnight really gets them.
 - A verdict must stay hard to fool: any change to analysis/verdict.py has to keep false "works"
   on no-edge paths under 5% (test_luck_rarely_passes), and count every strategy tried.
+- app.py locks the last 30% of days (verdict.lock_bar). Practice must never receive those prices,
+  only the final test may say "works", and it is taken once per stock and price history. Do not run
+  a final test on a real stock for the user, or look at its locked days, unless asked.
 - The page is one plain HTML file (dashboard/app.html) and app.py uses only the standard library
   for the server. It listens on this computer only. Keep it that way.
 - All regressions go through regression.fit_ols (reduced QR).

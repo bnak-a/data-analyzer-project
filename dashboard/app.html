@@ -33,6 +33,7 @@ label.opt{display:inline-flex;gap:8px;align-items:center}
 .error{color:var(--bad);margin-top:10px}
 .verdict{border-left:6px solid var(--soft)}
 .verdict h2{font-size:26px;line-height:1.25}
+.verdict.promising{border-left-color:var(--s1)}.verdict.promising h2{color:var(--s1)}
 .verdict.works{border-left-color:var(--good)}.verdict.works h2{color:var(--good)}
 .verdict.fails{border-left-color:var(--bad)}.verdict.fails h2{color:var(--bad)}
 .verdict.unsure{border-left-color:var(--warn)}.verdict.unsure h2{color:var(--warn)}
@@ -56,7 +57,7 @@ summary{cursor:pointer}
 </head>
 <body><main>
 <h1>Does your strategy work?</h1>
-<p class="soft">Pick a stock, choose your rules, and test them on real past prices and on simulated prices where only luck is possible.</p>
+<p class="soft">Pick a stock, choose your rules, and test them on real past prices and on simulated prices where only luck is possible. The most recent 30% of days stay locked while you practice. When your rules are ready, take the final test on them.</p>
 
 <form class="card" id="form">
  <div class="row" style="margin-bottom:14px"><span class="word">Start from an example:</span><span id="examples" class="row"></span></div>
@@ -155,9 +156,9 @@ async function api(path,body){let r;
  try{r=await fetch(path,body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
  catch{throw Error('The tester is not running. Start it again with: python app.py')}
  const j=await r.json();if(!r.ok)throw Error(j.error);return j}
-async function test(){
+async function test(ask=readForm()){
  $('error').hidden=$('result').hidden=true;$('go').disabled=true;$('busy').textContent='Downloading prices and running 1,000 simulations…';
- try{show(await api('/api/test',readForm()));loadHistory();$('result').scrollIntoView({behavior:'smooth'})}
+ try{show(await api('/api/test',ask));loadHistory();$('result').scrollIntoView({behavior:'smooth'})}
  catch(e){$('error').textContent=e.message;$('error').hidden=false}
  finally{$('go').disabled=false;$('busy').textContent=''}}
 $('form').onsubmit=e=>{e.preventDefault();test()};
@@ -206,32 +207,39 @@ function groupChart(host,groups){
  host.querySelectorAll('g').forEach(e=>{const g=groups[e.dataset.i];e.onpointermove=v=>showTip(v,`${esc(g.name)}: ${g.n} trades, ${pct(g.mean)} each`+(g.half==null?'':`<br>True average likely ${pct(g.mean-g.half)} to ${pct(g.mean+g.half)}`));e.onpointerleave=hideTip})}
 
 // ---- results ----
+function finalCard(f){
+ if(!f)return '';
+ const few=f.expect<f.need;
+ return `<div class="card"><h2>Final test</h2>`+(f.open?`<p>${f.days} trading days, from ${f.start} on, are locked. The practice result above did not use them. The final test runs these exact rules on them and is the only way to get “Works”.</p>
+ <p class="small soft" style="margin:6px 0 10px">${f.once?'You get one. After it, these days count as seen, and another final test on this stock needs new trading days.':'This is a practice stock, so you can repeat its final test.'} At the pace so far, expect about ${f.expect} trades there; a verdict needs ${f.need}.${few?' That is probably too few, so consider rules that trade more often first.':''}${f.others?` The bar will be higher, because ${f.others} other ${f.others===1?'strategy':'strategies'} you tried already saw some of these days.`:''}</p>
+ <button type="button" id="final">Take the final test</button>`:`<p>${esc(f.why)} Until then you can keep practicing.</p>`)+'</div>'}
 const table=(head,rows,left=[0])=>`<div class="scroll"><table><thead><tr>${head.map((h,i)=>`<th${left.includes(i)?' class="l"':''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 const tr=(cells)=>`<tr>${cells.map((c,i)=>`<td${i?'':' class="l"'}>${c}</td>`).join('')}</tr>`;
 function show(r){
  const t=r.trades,v=r.verdict,s=r.suggestion,box=$('result'),some=t.n>0;
  const tile=(k,val,d)=>`<div class="card"><p class="small soft">${k}</p><p class="big">${val}</p><p class="small soft">${d}</p></div>`;
- box.innerHTML=`<div class="card verdict ${v.label}"><p class="small soft">${esc(r.stock)}, ${r.start.slice(0,10)} to ${r.end.slice(0,10)}</p><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p><p class="small soft" style="margin-top:8px">Tested: ${esc(r.text)}</p></div>`+(!some?'':
+ box.innerHTML=`<div class="card verdict ${v.label}"><p class="small soft">${r.stage==='final'?'Final test':'Practice'}: ${esc(r.stock)}, ${r.start.slice(0,10)} to ${r.end.slice(0,10)}</p><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p><p class="small soft" style="margin-top:8px">Tested: ${esc(r.text)}</p></div>`+(some?finalCard(r.final):'')+(!some?'':
  `<div class="tiles">${tile('Average trade, after costs',pct(t.net),`${pct(t.gross)} before costs`)}
  ${tile('Beyond holding the stock',pct(t.excess),t.half==null?'per trade':`per trade, true value likely ${pct(t.excess-t.half)} to ${pct(t.excess+t.half)}`)}
  ${tile('Winning trades',(100*t.win_rate).toFixed(0)+'%',`of ${t.n.toLocaleString()} trades; in a trade ${(100*t.held).toFixed(0)}% of the time`)}
  ${tile('$10,000 became',usd(r.money.strategy),`${usd(r.money.hold)} by holding; worst fall ${r.money.drawdown.toFixed(0)}%`)}</div>
  <div class="card"><h2>What $10,000 would have done</h2><p class="small soft">After trading costs, putting everything in each trade.</p><div id="c_money"></div></div>
  <div class="two"><div class="card"><h2>Skill or luck?</h2><p class="small soft">Your rules on ${r.luck.n.toLocaleString()} simulated histories that swing like ${esc(r.stock)} but cannot be predicted. Skill would put your line far to the right.</p><div id="c_luck"></div></div>
- <div class="card"><h2>Suggested change</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the history: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div></div>
+ ${!s?'':`<div class="card"><h2>Suggested change</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the practice days: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div>`}</div>
  <div class="card"><h2>Where it makes and loses money</h2><p class="small soft">Average profit per trade after costs. Thin lines show the likely range; when they cross zero, the group could go either way.</p><div id="c_groups" style="max-width:640px"></div></div>
  <div class="card"><details><summary>Last ${r.recent.length} trades</summary>${table(['Opened','Closed','In','Out','Profit','Closed because'],r.recent.map(x=>tr([x.opened,x.closed,x.in.toFixed(2),x.out.toFixed(2),pct(x.net),x.why])))}</details></div>
  <div class="card"><details><summary>The statistics</summary>
- ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by day)',t.t==null?'n/a':t.t.toFixed(2)],['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],['Needed for “Works”','under '+(100*v.alpha).toFixed(1)+'%'],['Strategies tried on this stock',v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
- ${s.model?`<p class="small soft" style="margin:14px 0 4px">What explains the trades’ residuals (QR regression, first 70% of the history, ${s.model.n} trades, F-test p = ${s.model.p.toFixed(3)})</p>`+table(['Situation','Effect per trade','t'],s.model.rows.map(x=>tr([esc(x.name),pct(x.coef),x.t.toFixed(2)]))):''}</details></div>`);
+ ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by day)',t.t==null?'n/a':t.t.toFixed(2)],['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],[r.stage==='final'?'Needed for “Works”':'Needed for “Promising”','under '+(100*v.alpha).toFixed(1)+'%'],[r.stage==='final'?'Strategies that have seen these days':'Strategies tried on this stock',v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
+ ${s&&s.model?`<p class="small soft" style="margin:14px 0 4px">What explains the trades’ residuals (QR regression, first 70% of the practice days, ${s.model.n} trades, F-test p = ${s.model.p.toFixed(3)})</p>`+table(['Situation','Effect per trade','t'],s.model.rows.map(x=>tr([esc(x.name),pct(x.coef),x.t.toFixed(2)]))):''}</details></div>`);
  box.hidden=false;if(!some)return;
+ if($('final'))$('final').onclick=()=>{if(confirm(`Take the ${r.final.once?'one ':''}final test for ${r.stock} with these rules?\n\n${r.text}`))test({ticker:r.stock,timeframe:r.timeframe,cost:r.cost,strategy:r.strategy,final:true})};
  moneyChart($('c_money'),r.charts);luckChart($('c_luck'),r.luck,t.t??0);groupChart($('c_groups'),r.groups);
- if(s.change)$('apply').onclick=()=>{$('ticker').value=r.stock;$('cost').value=r.cost;fill(r.timeframe,s.change);test()}}
+ if(s&&s.change)$('apply').onclick=()=>{$('ticker').value=r.stock;$('cost').value=r.cost;fill(r.timeframe,s.change);test()}}
 
 async function loadHistory(){
  let h;try{h=await api('/api/history')}catch{return}
  $('history').hidden=!h.length;const names={'5m':'5 min','10m':'10 min','1h':'1 hour','1d':'1 day'};
- $('history').innerHTML='<h2>Strategies you have tried</h2><p class="small soft">Click one to load it into the form.</p>'+table(['Stock','Prices','Strategy','Verdict','Trades','Average trade'],h.map((x,i)=>`<tr class="pick" data-i="${i}" tabindex="0"><td class="l">${esc(x.stock)}</td><td>${names[x.timeframe]}</td><td class="l wrap">${esc(x.text)}</td><td class="l">${esc(x.title)}</td><td>${x.n}</td><td>${x.n?pct(x.net):''}</td></tr>`),[0,2,3]);
+ $('history').innerHTML='<h2>Strategies you have tried</h2><p class="small soft">Click one to load it into the form.</p>'+table(['Stock','Prices','Test','Strategy','Verdict','Trades','Average trade'],h.map((x,i)=>`<tr class="pick" data-i="${i}" tabindex="0"><td class="l">${esc(x.stock)}</td><td>${names[x.timeframe]}</td><td class="l">${{practice:'Practice',final:'Final'}[x.stage]||'All days'}</td><td class="l wrap">${esc(x.text)}</td><td class="l">${esc(x.title)}</td><td>${x.n}</td><td>${x.n?pct(x.net):''}</td></tr>`),[0,2,3,4]);
  $('history').querySelectorAll('.pick').forEach(e=>{const go=()=>{const x=h[e.dataset.i];$('ticker').value=x.stock;$('cost').value=x.cost;fill(x.timeframe,x.strategy);scrollTo({top:0,behavior:'smooth'})};e.onclick=go;e.onkeydown=k=>{if(k.key==='Enter')go()}})}
 loadHistory();
 </script></body></html>

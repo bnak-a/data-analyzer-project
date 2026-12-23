@@ -19,6 +19,8 @@ regression, and uses the residuals to show where the strategy loses money. See
   something professional firms struggle with, success would partly be luck, and an honest test
   is useful whatever the answer is. The original vision still holds: choose a stock, fit GBM,
   simulate, grade with QR and residuals, adjust, and show it in a dashboard.
+- **Only a locked final test can say "works"** (added 2026-12-22). The last 30% of days are kept
+  away from practice, and can be used once.
 - **What the search found:** no strategy beat its costs. That covers 22 different
   short-timeframe rules on ~420 stocks and 15 once-a-day ideas on 417 stocks. The real patterns
   (5-minute moves partly reverse) are smaller than the cost of trading them. Its exam days were
@@ -62,7 +64,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 215 tests, ~40 s
+python -m pytest -q                                   # 225 tests, ~40 s
 
 python app.py                                         # test your own strategy in the browser
 
@@ -285,26 +287,40 @@ dividends). `SIM-REVERT`, `SIM-TREND` and `SIM-GBM` are practice stocks that wor
 
 1. Trades fill at the next bar's opening price, after costs. Overnight gaps are included when a
    trade is held overnight, unlike in the older tools, because a real trade would get them.
+   **Practice and the final test.** The most recent 30% of days are locked. Practice runs on the
+   days before them, as often as you like, and at best says "promising". The final test runs the
+   same rules on the locked days only, and is the only thing that can say "works". It can be taken
+   once per stock and price history (5- and 10-minute bars share one). Those days then join the
+   practice days, and another final test opens after 15 new trading days. If the rules make too
+   few trades there for a verdict, the test is not used up and the results stay hidden.
 2. Each trade is scored on its profit beyond the stock's own average drift, so a rising stock is
    not mistaken for a good rule. The average and its error come from a QR regression clustered
    by day.
 3. The same rules run on 1,000 no-edge paths with the stock's volatility pattern, tails, gaps
    and drift.
-4. **Works:** at least 30 trades on 15 days, a profit after costs, and under a 5% chance of luck
+4. **Works** (called "promising" in practice): at least 30 trades on 15 days, a profit after costs, and under a 5% chance of luck
    by both the t statistic and the simulations. **Doesn't work:** no lean towards working, and
    even the hopeful end of the 95% range is too small to matter. **Not enough trades to tell:**
    everything else, with an estimate of how many trades it would take.
 5. **Every strategy you try on a stock makes "works" harder**, because one of many looks good by
-   luck. The 5% is divided by the number tried, which is remembered in `strategy_log/`.
+   luck. The 5% is divided by the number tried, which is remembered in `strategy_log/`. In the final
+   test only strategies that already saw some of the locked days count: those tested at another
+   bar size, and those tested before the final test existed, which used every day.
 6. The trades' residuals are regressed (QR) on trend, recent move, price swings and time of day,
-   using the first 70% of the history. A filter is suggested only if it also helped in the last
-   30%. One button tests it.
+   using the first 70% of the practice days. A filter is suggested only if it also helped in the
+   last 30% of them. One button tests it.
 
 **Is the verdict honest?** On 480 simulated histories with nothing to find (4 strategies, 120
 each), it said "works" 11 times, 2.3%. On series with a planted pattern it finds the right rule
-and rejects its opposite (`tests/test_verdict.py`).
+and rejects its opposite (`tests/test_verdict.py`). Those figures are for one test on a whole
+history. For the final test, 400 simulated 5-minute histories with nothing to find were each given
+the most promising of 8 practice rules, and it said "works" once. With a planted pattern it said
+"works" on 47 of 60 histories; most of the others were "not enough trades to tell".
 
-**Limits.** 60 days of 5-minute prices often cannot settle a rule that trades rarely. Stops and
+**Limits.** The locked days are 30% of what each bar size offers: about 18 days of 5-minute prices
+or 6 years of daily ones. So practice with short bars does see days that are locked for longer ones;
+those tries raise the bar instead of being blocked. Deleting `strategy_log/` forgets which final
+tests were taken. 60 days of 5-minute prices often cannot settle a rule that trades rarely. Stops and
 targets are checked at bar closes. Shorting ignores borrowing fees. Around-the-clock markets such
 as BTC-USD work with daily bars only. The numbers behind each step marked GUESS in the code are
 placeholders. A verdict is about past prices and is not a promise.

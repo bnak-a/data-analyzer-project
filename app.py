@@ -8,7 +8,8 @@ rules and see whether they work.
 Everything runs on this computer. Prices are downloaded from Yahoo Finance when you press Test.
 No real money is involved and nothing here can place an order. Type SIM-REVERT, SIM-TREND or
 SIM-GBM as the stock to practice without internet. Strategies you try are remembered in
-strategy_log/ (not committed), because the verdict gets stricter the more you try.
+strategy_log/ (not committed), because the verdict gets stricter the more you try, and because the
+final test on the locked days can be taken only once.
 """
 
 from __future__ import annotations
@@ -29,7 +30,9 @@ from pathlib import Path
 os.environ["BAR_MINUTES"] = "5"  # the page has its own choice of bar size, per test
 
 from analysis.attempts import Attempts
-from analysis.verdict import Stock, load_stock, test_strategy
+from analysis.demo_data import DEMOS
+from analysis.verdict import (MIN_DAYS, MIN_TRADES, Stock, load_stock, lock_bar,
+                              test_strategy)
 from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
 
 HERE = Path(__file__).resolve().parent
@@ -77,12 +80,38 @@ class Tester:
         tf = TIMEFRAMES[ask["timeframe"]]
         cost = _number(ask.get("cost"), "Trading cost", 0, 10)
         strategy = clean_strategy(ask.get("strategy"), tf)
+        final = ask.get("final") is True
         with self.lock:
             stock = self.stock(ticker, tf)
-            tries = self.attempts.tries(ticker, tf.key, strategy)
-            result = test_strategy(stock, strategy, cost, tries, self.n_paths)
+            # Practice stocks never get new days, so their final test can be repeated.
+            seen_to = None if ticker in DEMOS else self.attempts.last_final(ticker, tf.key)
+            cut = lock_bar(stock, seen_to)
+            days = len(set(stock.dates[cut:]))
+            if final:
+                if days < MIN_DAYS:
+                    raise RuleError(self.closed(ticker, seen_to, days))
+                tries = self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut])
+                result = test_strategy(stock, strategy, cost, tries, self.n_paths, start=cut)
+            else:
+                tries = self.attempts.tries(ticker, tf.key, strategy)
+                result = test_strategy(stock.before(cut), strategy, cost, tries, self.n_paths)
+                result["final"] = {
+                    "open": days >= MIN_DAYS, "days": days, "once": ticker not in DEMOS,
+                    "start": stock.dates[cut] if days else None,
+                    "need": MIN_TRADES, "why": self.closed(ticker, seen_to, days),
+                    "expect": round(result["trades"]["n"] * days / result["days"]),
+                    "others": self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut]) - 1
+                    if days else 0}
             self.attempts.add(result)
         return result
+
+    @staticmethod
+    def closed(ticker: str, seen_to: str | None, days: int) -> str:
+        if seen_to is None:
+            return f"There are only {days} locked days for {ticker}. A final test needs {MIN_DAYS}."
+        return (f"The final test for {ticker} at this price history was already taken, on prices up "
+                f"to {seen_to}. Another one opens after {MIN_DAYS} new trading days; so far there "
+                f"{'has' if days == 1 else 'have'} been {days}.")
 
 
 def tidy(x):
