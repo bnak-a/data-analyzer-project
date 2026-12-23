@@ -135,3 +135,37 @@ def test_final_test_with_too_few_trades_is_not_used_up(real):
     code, r = ask(real, final=True, strategy=rare)
     assert code == 400 and "was not used" in r["error"]
     assert ask(real, final=True)[0] == 200
+
+
+def test_searched_variations_count_as_tries(real):
+    s = {**EASY["strategy"], "entry": [{**EASY["strategy"]["entry"][0], "pct": 0.9}]}
+    r = ask(real, strategy=s)[1]
+    found = r["improve"]
+    assert found["strategy"] and found["tried"] > 10
+    assert r["final"]["others"] == 0
+    after = ask(real, strategy=found["strategy"])[1]
+    assert after["verdict"]["tries"] == 2 + found["tried"]
+    assert after["final"]["others"] == 0  # the search never saw the locked days
+    other = ask(real, strategy={**EASY["strategy"], "side": "short"})[1]
+    assert other["verdict"]["tries"] == 3 + found["tried"]  # and they are not forgotten
+    assert "improve" not in ask(real, final=True)[1]
+
+
+def test_compares_with_the_sp500_over_the_same_days(real):
+    r = ask(real)[1]  # every stock here has the same prices, so holding either is the same
+    assert r["money"]["sp500"] == pytest.approx(r["money"]["hold"])
+    assert len(r["charts"]["sp500"]) == len(r["charts"]["times"])
+    assert "sp500" in r["money"] and "no_sp500" not in r
+
+
+def test_a_missing_sp500_does_not_stop_the_test(real, call):
+    load = real.tester.load
+    def no_spy(ticker, tf):
+        if ticker == "SPY":
+            raise urllib.error.URLError("down")
+        return load(ticker, tf)
+    real.tester.load = no_spy
+    code, r = ask(real)
+    assert code == 200 and r["money"]["sp500"] is None and "missing" in r["no_sp500"]
+    r = json.loads(call("/api/test", ASK)[1])
+    assert "made up" in r["no_sp500"] and r["improve"]["longer"] is None

@@ -30,6 +30,7 @@ from pathlib import Path
 os.environ["BAR_MINUTES"] = "5"  # the page has its own choice of bar size, per test
 
 from analysis.attempts import Attempts
+from analysis.better import improve
 from analysis.demo_data import DEMOS
 from analysis.verdict import (MIN_DAYS, MIN_TRADES, Stock, load_stock, lock_bar,
                               test_strategy)
@@ -38,6 +39,7 @@ from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard" / "app.html"
 LOG = HERE / "strategy_log" / "tests.json"
+SP500 = "SPY"  # a fund that holds the S&P 500; its daily prices here include dividends
 KEEP = 600  # seconds to reuse downloaded prices
 
 
@@ -71,6 +73,15 @@ class Tester:
         self.cache[(ticker, tf.key)] = (time.time(), s)
         return s
 
+    def sp500(self, ticker: str, tf) -> tuple[Stock | None, str]:
+        """(prices of the S&P 500 fund, why there are none). A test still runs without them."""
+        if ticker in DEMOS:
+            return None, f"{ticker} is made up, so there is no real S&P 500 to compare it with."
+        try:
+            return self.stock(SP500, tf), ""
+        except RuleError as err:
+            return None, f"The S&P 500 comparison is missing. {err}"
+
     def test(self, ask: dict) -> dict:
         ticker = str(ask.get("ticker", "")).strip().upper()
         if not re.fullmatch(r"[A-Z0-9.^=-]{1,15}", ticker):
@@ -87,14 +98,22 @@ class Tester:
             seen_to = None if ticker in DEMOS else self.attempts.last_final(ticker, tf.key)
             cut = lock_bar(stock, seen_to)
             days = len(set(stock.dates[cut:]))
+            fund, no_fund = self.sp500(ticker, tf)
             if final:
                 if days < MIN_DAYS:
                     raise RuleError(self.closed(ticker, seen_to, days))
                 tries = self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut])
-                result = test_strategy(stock, strategy, cost, tries, self.n_paths, start=cut)
+                result = test_strategy(stock, strategy, cost, tries, self.n_paths, start=cut,
+                                       sp500=fund)
             else:
                 tries = self.attempts.tries(ticker, tf.key, strategy)
-                result = test_strategy(stock.before(cut), strategy, cost, tries, self.n_paths)
+                result = test_strategy(stock.before(cut), strategy, cost, tries, self.n_paths,
+                                       sp500=fund)
+                hint = result["suggestion"] or {}
+                result["improve"] = improve(stock.before(cut), strategy, cost,
+                                            result["verdict"]["needed"], hint.get("change"))
+                if ticker in DEMOS:
+                    result["improve"]["longer"] = None  # they have no hourly or daily prices
                 result["final"] = {
                     "open": days >= MIN_DAYS, "days": days, "once": ticker not in DEMOS,
                     "start": stock.dates[cut] if days else None,
@@ -102,6 +121,9 @@ class Tester:
                     "expect": round(result["trades"]["n"] * days / result["days"]),
                     "others": self.attempts.looks(ticker, tf.key, strategy, stock.dates[cut]) - 1
                     if days else 0}
+            if result["money"]["sp500"] is None:
+                result["no_sp500"] = no_fund or (f"The S&P 500 has no prices at the same times as {ticker}, "
+                                                 "so they cannot be compared.")
             self.attempts.add(result)
         return result
 

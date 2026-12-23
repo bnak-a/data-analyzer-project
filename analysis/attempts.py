@@ -27,7 +27,23 @@ class Attempts:
         """Different strategies tried on this stock, counting this one. Testing the same one
         again, or with another trading cost, is not a new try."""
         new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
-        return len({self._key(i) for i in self.items if i["stock"] == stock} | {new})
+        return self._count(new, stock, strategy, "")
+
+    def _searched(self, stock: str, strategy: dict, since: str) -> int:
+        """How many variations were searched to arrive at this strategy, if the tool found it."""
+        return max((i["search"]["tried"] for i in self.items if i.get("search")
+                    and i["stock"] == stock and i["search"]["strategy"] == strategy
+                    and self._seen_to(i) >= since), default=0)
+
+    def _count(self, new: str, stock: str, strategy: dict, since: str) -> int:
+        """Different strategies that saw days from `since` on, with `new`. One that came out of a
+        search brings along every variation it was picked from."""
+        extra = {new: self._searched(stock, strategy, since)}
+        for i in self.items:
+            if i["stock"] == stock and self._seen_to(i) >= since:
+                key = self._key(i)
+                extra[key] = max(extra.get(key, 0), i.get("searched", 0))
+        return len(extra) + sum(extra.values())
 
     @staticmethod
     def _seen_to(item: dict) -> str:
@@ -46,8 +62,7 @@ class Attempts:
         this one. Practice stops before the locked days, but a test at another bar size, or one
         from before the final test existed, may have seen them."""
         new = self._key({"stock": stock, "timeframe": timeframe, "strategy": strategy})
-        return len({self._key(i) for i in self.items
-                    if i["stock"] == stock and self._seen_to(i) >= since} | {new})
+        return self._count(new, stock, strategy, since)
 
     def add(self, result: dict) -> None:
         item = {"when": datetime.now().isoformat(" ", "minutes"),
@@ -55,6 +70,12 @@ class Attempts:
                                           "seen_to")},
                 "label": result["verdict"]["label"], "title": result["verdict"]["title"],
                 "n": result["trades"]["n"], "net": result["trades"]["net"]}
+        found = self._searched(item["stock"], item["strategy"], "")
+        if found and item["stage"] == "practice":
+            item["searched"] = found
+        better = result.get("improve")
+        if better and better["strategy"]:
+            item["search"] = {"strategy": better["strategy"], "tried": better["tried"]}
         self.items = [i for i in self.items if self._key(i) != self._key(item)
                       or i.get("stage") != item["stage"]] + [item]
         self.path.parent.mkdir(parents=True, exist_ok=True)

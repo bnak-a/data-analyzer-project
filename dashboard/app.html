@@ -6,9 +6,9 @@
 <title>Strategy tester</title>
 <style>
 :root{color-scheme:light;--bg:#f6f6f4;--card:#fff;--line:#e3e3e0;--grid:#ececea;--ink:#191919;--soft:#666;
- --s1:#257de0;--s2:#f47230;--bar:#84b9f3;--good:#0a7d2c;--warn:#9a6700;--bad:#c4302b;--btn:#1f6fcb}
+ --s1:#257de0;--s2:#f47230;--s3:#00b894;--bar:#84b9f3;--good:#0a7d2c;--warn:#9a6700;--bad:#c4302b;--btn:#1f6fcb}
 @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111;--card:#191919;--line:#2e2e2e;--grid:#262626;
- --ink:#efefef;--soft:#9c9c9c;--s1:#338ced;--s2:#e76624;--bar:#1b64be;--good:#3fb950;--warn:#d29922;--bad:#f85149;--btn:#1f6fcb}}
+ --ink:#efefef;--soft:#9c9c9c;--s1:#338ced;--s2:#e76624;--s3:#00a888;--bar:#1b64be;--good:#3fb950;--warn:#d29922;--bad:#f85149;--btn:#1f6fcb}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
@@ -48,6 +48,7 @@ svg{display:block;width:100%;height:auto;margin-top:8px}svg text{fill:var(--soft
 table{border-collapse:collapse;width:100%;font-size:13.5px;font-variant-numeric:tabular-nums}
 th,td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
 th{color:var(--soft);font-weight:500}.l{text-align:left}.wrap{white-space:normal;min-width:240px}
+.wide td:first-child{white-space:normal;min-width:240px}.key{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:8px}
 tr.pick{cursor:pointer}tr.pick:hover td{background:var(--grid)}
 summary{cursor:pointer}
 #tip{position:fixed;display:none;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:8px;
@@ -157,7 +158,7 @@ async function api(path,body){let r;
  catch{throw Error('The tester is not running. Start it again with: python app.py')}
  const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 async function test(ask=readForm()){
- $('error').hidden=$('result').hidden=true;$('go').disabled=true;$('busy').textContent='Downloading prices and running 1,000 simulations…';
+ $('error').hidden=$('result').hidden=true;$('go').disabled=true;$('busy').textContent='Downloading prices, running 1,000 simulations and trying variations…';
  try{show(await api('/api/test',ask));loadHistory();$('result').scrollIntoView({behavior:'smooth'})}
  catch(e){$('error').textContent=e.message;$('error').hidden=false}
  finally{$('go').disabled=false;$('busy').textContent=''}}
@@ -169,20 +170,20 @@ function showTip(e,html){tip.innerHTML=html;tip.style.display='block';tip.style.
 const hideTip=()=>tip.style.display='none';
 function ticks(lo,hi,n=4){const s=hi-lo||1,p=10**Math.floor(Math.log10(s/n)),m=[1,2,5,10].find(m=>s/(p*m)<=n)*p,o=[];for(let v=Math.ceil(lo/m)*m;v<=hi+1e-9*s;v+=m)o.push(v);return o}
 
-function moneyChart(host,c){
- const W=Math.max(300,host.clientWidth),H=W>600?300:230,L=78,R=12,T=10,B=28,n=c.times.length,all=[...c.strategy,...c.hold];
+function moneyChart(host,c,name){
+ const W=Math.max(300,host.clientWidth),H=W>600?300:230,L=78,R=12,T=10,B=28,n=c.times.length,all=[...c.strategy,...c.hold,...(c.sp500||[])];
  let lo=Math.min(...all),hi=Math.max(...all);
  const log=hi/Math.max(lo,1)>5&&lo>0,f=log?Math.log10:x=>x;let a=f(lo),b=f(hi);const pad=(b-a)*.05||1;a-=pad;b+=pad;
  const X=i=>L+(W-L-R)*i/(n-1),Y=v=>T+(H-T-B)*(1-(f(v)-a)/(b-a));
  const marks=log?[...Array(24)].flatMap((_,k)=>[1,3].map(m=>m*10**(k-2))).filter(v=>f(v)>=a&&f(v)<=b):ticks(a,b);
  const line=(v,col)=>`<path d="M${v.map((y,i)=>X(i).toFixed(1)+' '+Y(y).toFixed(1)).join('L')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`;
- host.innerHTML=`<div class="legend"><span><i style="background:var(--s1)"></i>Your strategy</span><span><i style="background:var(--s2)"></i>Holding the stock</span>${log?'<span>Each gridline is about 3 times the last</span>':''}</div>
- <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Growth of $10,000 with your strategy and holding the stock">${marks.map(v=>`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end">${usd(v)}</text>`).join('')}
+ host.innerHTML=`<div class="legend"><span><i style="background:var(--s1)"></i>Your strategy</span><span><i style="background:var(--s2)"></i>Holding ${esc(name)}</span>${c.sp500?'<span><i style="background:var(--s3)"></i>Holding the S&amp;P 500</span>':''}${log?'<span>Each gridline is about 3 times the last</span>':''}</div>
+ <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Growth of $10,000 with your strategy, holding the stock${c.sp500?' and holding the S&amp;P 500':''}">${marks.map(v=>`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${L-8}" y="${Y(v)+4}" text-anchor="end">${usd(v)}</text>`).join('')}
  ${(W>600?[0,1,2,3,4]:[0,4]).map(k=>{const i=Math.round(k*(n-1)/4);return `<text x="${X(i)}" y="${H-6}" text-anchor="${k==0?'start':k==4?'end':'middle'}">${c.times[i].slice(0,10)}</text>`}).join('')}
- ${line(c.hold,'var(--s2)')}${line(c.strategy,'var(--s1)')}<line class="x" y1="${T}" y2="${H-B}" stroke="var(--soft)" visibility="hidden"/></svg>`;
+ ${c.sp500?line(c.sp500,'var(--s3)'):''}${line(c.hold,'var(--s2)')}${line(c.strategy,'var(--s1)')}<line class="x" y1="${T}" y2="${H-B}" stroke="var(--soft)" visibility="hidden"/></svg>`;
  const svg=host.querySelector('svg'),x=svg.querySelector('.x');
  svg.onpointermove=e=>{const r=svg.getBoundingClientRect(),i=Math.max(0,Math.min(n-1,Math.round(((e.clientX-r.left)/r.width*W-L)/(W-L-R)*(n-1))));
-  x.setAttribute('x1',X(i));x.setAttribute('x2',X(i));x.setAttribute('visibility','visible');showTip(e,`${c.times[i]}<br>Your strategy ${usd(c.strategy[i])}<br>Holding ${usd(c.hold[i])}`)};
+  x.setAttribute('x1',X(i));x.setAttribute('x2',X(i));x.setAttribute('visibility','visible');showTip(e,`${c.times[i]}<br>Your strategy ${usd(c.strategy[i])}<br>Holding ${esc(name)} ${usd(c.hold[i])}${c.sp500?`<br>Holding the S&amp;P 500 ${usd(c.sp500[i])}`:''}`)};
  svg.onpointerleave=()=>{x.setAttribute('visibility','hidden');hideTip()}}
 
 function luckChart(host,luck,t){
@@ -207,33 +208,54 @@ function groupChart(host,groups){
  host.querySelectorAll('g').forEach(e=>{const g=groups[e.dataset.i];e.onpointermove=v=>showTip(v,`${esc(g.name)}: ${g.n} trades, ${pct(g.mean)} each`+(g.half==null?'':`<br>True average likely ${pct(g.mean-g.half)} to ${pct(g.mean+g.half)}`));e.onpointerleave=hideTip})}
 
 // ---- results ----
+function moneyCard(r){
+ const m=r.money,f=m.sp500,d=f&&m.strategy.end-f.end,yr=m.strategy.yearly!=null;
+ const row=(col,name,x)=>tr([`<span class="key" style="background:var(${col})"></span>${name}`,usd(x.end),(x.end<1e4?'−':'+')+usd(Math.abs(x.end-1e4)),...(yr?[pct(x.yearly,1)]:[]),x.drawdown.toFixed(0)+'%']);
+ return `<div class="card"><h2>Your strategy against the S&amp;P 500</h2><p>${f?`Starting with $10,000, your strategy ended with <b>${usd(Math.abs(d))} ${d<0?'less':'more'}</b> than holding the S&amp;P 500 over the same days.`:esc(r.no_sp500)}</p>
+ ${table(['$10,000 in','Ended with','Profit',...(yr?['Growth per year']:[]),'Worst fall'],[row('--s1','Your strategy',m.strategy),row('--s2','Holding '+esc(r.stock),m.hold),...(f?[row('--s3','Holding the S&amp;P 500',f)]:[])])}
+ <div id="c_money" style="margin-top:14px"></div>
+ <p class="small soft" style="margin-top:8px">After trading costs, everything in each trade, and no interest while waiting between trades (${(100*r.trades.held).toFixed(0)}% of the time in a trade).${f?` The S&amp;P 500 is the SPY fund${r.timeframe==='1d'?', with dividends':', without dividends'}.`:''} Ending with more money can still be luck; the verdict above judges that.</p></div>`}
+const MORE={'1h':'Test on hourly prices','1d':'Test on daily prices'};
+function improveCard(r){
+ const i=r.improve;if(!i)return '';
+ const cells=x=>[esc(x.text),x.n.toLocaleString(),pct(x.early),pct(x.late)],head=['Change','Trades','Average trade, first 70%','Average trade, last 30%'];
+ const rows=(b,xs)=>`<div class="wide">${table(head,[b,...xs].map(x=>tr(cells(x))))}</div>`;
+ return `<div class="card"><h2>How to improve it</h2>${i.pace?`<p>${esc(i.pace)}</p>`:''}<p>${esc(i.text)}</p>
+ ${i.strategy?`${rows(i.before,i.steps.map((x,k)=>({...x,text:`${k+1}. ${x.text}`})))}<p class="small soft" style="margin:8px 0 10px">Each row adds one change to the rows above it. Changes were picked on the first 70% of the practice days and checked on the last 30%. Testing them raises the bar for “Promising” by all ${i.tried} variations tried. The final test at this price history is not affected, because the search never saw the locked days.</p>
+ <button type="button" id="improve">Test with these changes</button>`:''}
+ ${i.longer?`<p style="margin-top:14px">To get more trades without changing the rules: ${esc(i.longer.text)}.</p><button type="button" id="longer" style="margin-top:8px">${MORE[i.longer.timeframe]}</button>`:''}
+ <details style="margin-top:14px"><summary>Every single change tried (${i.all.length})</summary>${rows(i.before,i.all)}</details></div>`}
 function finalCard(f){
  if(!f)return '';
  const few=f.expect<f.need;
  return `<div class="card"><h2>Final test</h2>`+(f.open?`<p>${f.days} trading days, from ${f.start} on, are locked. The practice result above did not use them. The final test runs these exact rules on them and is the only way to get “Works”.</p>
- <p class="small soft" style="margin:6px 0 10px">${f.once?'You get one. After it, these days count as seen, and another final test on this stock needs new trading days.':'This is a practice stock, so you can repeat its final test.'} At the pace so far, expect about ${f.expect} trades there; a verdict needs ${f.need}.${few?' That is probably too few, so consider rules that trade more often first.':''}${f.others?` The bar will be higher, because ${f.others} other ${f.others===1?'strategy':'strategies'} you tried already saw some of these days.`:''}</p>
+ <p class="small soft" style="margin:6px 0 10px">${f.once?'You get one. After it, these days count as seen, and another final test on this stock needs new trading days.':'This is a practice stock, so you can repeat its final test.'} At the pace so far, expect about ${f.expect} trades there; a verdict needs ${f.need}.${few?' That is probably too few, so consider rules that trade more often first.':''}${f.others?` The bar will be higher, because ${f.others} other ${f.others===1?'version':'versions'} already saw some of these days.`:''}</p>
  <button type="button" id="final">Take the final test</button>`:`<p>${esc(f.why)} Until then you can keep practicing.</p>`)+'</div>'}
 const table=(head,rows,left=[0])=>`<div class="scroll"><table><thead><tr>${head.map((h,i)=>`<th${left.includes(i)?' class="l"':''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 const tr=(cells)=>`<tr>${cells.map((c,i)=>`<td${i?'':' class="l"'}>${c}</td>`).join('')}</tr>`;
 function show(r){
  const t=r.trades,v=r.verdict,s=r.suggestion,box=$('result'),some=t.n>0;
  const tile=(k,val,d)=>`<div class="card"><p class="small soft">${k}</p><p class="big">${val}</p><p class="small soft">${d}</p></div>`;
- box.innerHTML=`<div class="card verdict ${v.label}"><p class="small soft">${r.stage==='final'?'Final test':'Practice'}: ${esc(r.stock)}, ${r.start.slice(0,10)} to ${r.end.slice(0,10)}</p><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p><p class="small soft" style="margin-top:8px">Tested: ${esc(r.text)}</p></div>`+(some?finalCard(r.final):'')+(!some?'':
+ box.innerHTML=`<div class="card verdict ${v.label}"><p class="small soft">${r.stage==='final'?'Final test':'Practice'}: ${esc(r.stock)}, ${r.start.slice(0,10)} to ${r.end.slice(0,10)}</p><h2>${esc(v.title)}</h2><p>${esc(v.text)}</p><p class="small soft" style="margin-top:8px">Tested: ${esc(r.text)}</p></div>`+(some?finalCard(r.final):'')+(!some?improveCard(r):
  `<div class="tiles">${tile('Average trade, after costs',pct(t.net),`${pct(t.gross)} before costs`)}
  ${tile('Beyond holding the stock',pct(t.excess),t.half==null?'per trade':`per trade, true value likely ${pct(t.excess-t.half)} to ${pct(t.excess+t.half)}`)}
  ${tile('Winning trades',(100*t.win_rate).toFixed(0)+'%',`of ${t.n.toLocaleString()} trades; in a trade ${(100*t.held).toFixed(0)}% of the time`)}
- ${tile('$10,000 became',usd(r.money.strategy),`${usd(r.money.hold)} by holding; worst fall ${r.money.drawdown.toFixed(0)}%`)}</div>
- <div class="card"><h2>What $10,000 would have done</h2><p class="small soft">After trading costs, putting everything in each trade.</p><div id="c_money"></div></div>
+ ${tile('$10,000 became',usd(r.money.strategy.end),`${usd(r.money.hold.end)} by holding ${esc(r.stock)}${r.money.sp500?`, ${usd(r.money.sp500.end)} by holding the S&amp;P 500`:''}`)}</div>
+ ${moneyCard(r)}
+ ${improveCard(r)}
  <div class="two"><div class="card"><h2>Skill or luck?</h2><p class="small soft">Your rules on ${r.luck.n.toLocaleString()} simulated histories that swing like ${esc(r.stock)} but cannot be predicted. Skill would put your line far to the right.</p><div id="c_luck"></div></div>
- ${!s?'':`<div class="card"><h2>Suggested change</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the practice days: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div>`}</div>
+ ${!s?'':`<div class="card"><h2>Filter from the losses</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the practice days: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div>`}</div>
  <div class="card"><h2>Where it makes and loses money</h2><p class="small soft">Average profit per trade after costs. Thin lines show the likely range; when they cross zero, the group could go either way.</p><div id="c_groups" style="max-width:640px"></div></div>
  <div class="card"><details><summary>Last ${r.recent.length} trades</summary>${table(['Opened','Closed','In','Out','Profit','Closed because'],r.recent.map(x=>tr([x.opened,x.closed,x.in.toFixed(2),x.out.toFixed(2),pct(x.net),x.why])))}</details></div>
  <div class="card"><details><summary>The statistics</summary>
- ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by day)',t.t==null?'n/a':t.t.toFixed(2)],['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],[r.stage==='final'?'Needed for “Works”':'Needed for “Promising”','under '+(100*v.alpha).toFixed(1)+'%'],[r.stage==='final'?'Strategies that have seen these days':'Strategies tried on this stock',v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
+ ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by day)',t.t==null?'n/a':t.t.toFixed(2)],['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],[r.stage==='final'?'Needed for “Works”':'Needed for “Promising”','under '+(100*v.alpha).toFixed(1)+'%'],[r.stage==='final'?'Versions that have seen these days':'Versions tried on this stock',v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
  ${s&&s.model?`<p class="small soft" style="margin:14px 0 4px">What explains the trades’ residuals (QR regression, first 70% of the practice days, ${s.model.n} trades, F-test p = ${s.model.p.toFixed(3)})</p>`+table(['Situation','Effect per trade','t'],s.model.rows.map(x=>tr([esc(x.name),pct(x.coef),x.t.toFixed(2)]))):''}</details></div>`);
- box.hidden=false;if(!some)return;
+ box.hidden=false;
+ const load=(id,tf,s)=>{if($(id))$(id).onclick=()=>{$('ticker').value=r.stock;$('cost').value=r.cost;fill(tf,s);test()}};
+ if(r.improve){load('improve',r.timeframe,r.improve.strategy);if(r.improve.longer)load('longer',r.improve.longer.timeframe,r.improve.longer.strategy)}
+ if(!some)return;
  if($('final'))$('final').onclick=()=>{if(confirm(`Take the ${r.final.once?'one ':''}final test for ${r.stock} with these rules?\n\n${r.text}`))test({ticker:r.stock,timeframe:r.timeframe,cost:r.cost,strategy:r.strategy,final:true})};
- moneyChart($('c_money'),r.charts);luckChart($('c_luck'),r.luck,t.t??0);groupChart($('c_groups'),r.groups);
+ moneyChart($('c_money'),r.charts,r.stock);luckChart($('c_luck'),r.luck,t.t??0);groupChart($('c_groups'),r.groups);
  if(s&&s.change)$('apply').onclick=()=>{$('ticker').value=r.stock;$('cost').value=r.cost;fill(r.timeframe,s.change);test()}}
 
 async function loadHistory(){

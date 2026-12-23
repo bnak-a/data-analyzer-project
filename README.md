@@ -64,7 +64,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 225 tests, ~40 s
+python -m pytest -q                                   # 233 tests, ~40 s
 
 python app.py                                         # test your own strategy in the browser
 
@@ -309,6 +309,20 @@ dividends). `SIM-REVERT`, `SIM-TREND` and `SIM-GBM` are practice stocks that wor
 6. The trades' residuals are regressed (QR) on trend, recent move, price swings and time of day,
    using the first 70% of the practice days. A filter is suggested only if it also helped in the
    last 30% of them. One button tests it.
+
+**How to improve it** (`analysis/better.py`). Every practice test also tries variations of your own
+rules: looser or tighter moves, shorter or longer times, other targets and stops, one rule removed.
+Up to three changes that raise the t statistic most (or, while there are very few trades, the number
+of trades) are picked on the first 70% of the practice days and checked on the last 30%. The page
+says which of three things happened: the changes held up, they only give more trades, or nothing is
+worth recommending. It also says how long your rules would need to make enough trades, and offers a
+bar size with a longer history when the rules mean the same there. If you test the result, every
+variation searched counts as a try. On 200 simulated histories with nothing to find it called its
+changes better 14 times (7%), and none of those then passed as "promising" or "works".
+
+**Against the S&P 500.** The page compares $10,000 in your strategy, in the stock and in the SPY fund
+over the same days, with the worst fall of each. Daily prices include dividends, shorter bars do not.
+Money waiting between trades earns nothing. The practice stocks have no such comparison.
 
 **Is the verdict honest?** On 480 simulated histories with nothing to find (4 strategies, 120
 each), it said "works" 11 times, 2.3%. On series with a planted pattern it finds the right rule

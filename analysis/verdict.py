@@ -414,6 +414,22 @@ def daily_alpha(eq: np.ndarray, close: np.ndarray, day: np.ndarray) -> dict | No
             "beta": float(f.beta[1]), "r2": float(f.rsquared), "days": len(y)}
 
 
+def growth(value: np.ndarray, days: int) -> dict:
+    """How START_MONEY did: what it became, growth per year and the worst fall on the way."""
+    peak = np.maximum(np.maximum.accumulate(value), 1e-9)
+    grew = max(value[-1], 0) / START_MONEY
+    return {"end": float(value[-1]), "drawdown": float(100 * np.max(1 - value / peak)),
+            "yearly": 100 * (float(grew) ** (252 / days) - 1) if days >= 252 else None}
+
+
+def hold_fund(fund: Stock, index: pd.DatetimeIndex) -> np.ndarray | None:
+    """START_MONEY held in the fund over exactly these bars, or None if it lacks their prices."""
+    if index.isin(fund.index).mean() < 0.8:
+        return None
+    p = pd.Series(fund.close, fund.index).reindex(index, method="ffill").to_numpy()
+    return START_MONEY * p / p[0] if np.isfinite(p).all() else None
+
+
 def _pct(x: float) -> str:
     return f"{x:+.3f}%" if abs(x) < 0.1 else f"{x:+.2f}%"
 
@@ -438,10 +454,10 @@ def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float
                              "Try a smaller move or fewer conditions.")
     others = v["tries"] - 1
     many = "" if not others else (
-        f" {others} other {'strategy' if others == 1 else 'strategies'} you tried on {name} had "
+        f" {others} other {'version' if others == 1 else 'versions'} tried on {name} had "
         "already seen some of these days, so the bar is higher.") if final else (
-        f" You have tried {v['tries']} strategies on {name}, and the more you try, the likelier "
-        "one looks good by luck, so the bar is higher.")
+        f" {v['tries']} versions have been tried on {name}, counting any the tool searched for you. "
+        "The more are tried, the likelier one looks good by luck, so the bar is higher.")
     made = (f"It made {sc.n:,} trades averaging {_pct(net)} each after costs.")
     if v["label"] == "works":
         if not final:
@@ -484,13 +500,16 @@ def _thin(T: int, n: int = 500) -> np.ndarray:
 
 
 def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int = 1,
-                  n_paths: int = N_PATHS, seed: int = 0, start: int | None = None) -> dict:
+                  n_paths: int = N_PATHS, seed: int = 0, start: int | None = None,
+                  sp500: Stock | None = None) -> dict:
     """The whole test. cost is in % per round trip. Returns a JSON-ready dict.
 
     Without `start` this is practice on all of `stock`, so pass stock.before(lock_bar(stock)).
     With `start` it is the final test: only trades opened from that bar on count, and the bars
     before it only feed the averages and other conditions. A final test with too few trades for
-    a verdict raises RuleError without giving the results away, so it need not be used up."""
+    a verdict raises RuleError without giving the results away, so it need not be used up.
+
+    `sp500` is an S&P 500 fund's prices, to compare with. Only the days being tested are used."""
     final, start = start is not None, start or 0
     tf = stock.tf
     s = clean_strategy(strategy, tf)
@@ -533,12 +552,13 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
     bins = np.linspace(-4, 4, 33)
     recent = range(max(0, sc.n - 100), sc.n)
     half = sc.bound(0.975)
-    peak = np.maximum.accumulate(eq)
+    n_days = int(day_of[-1] - day_of[start] + 1)
+    fund = hold_fund(sp500, index) if sp500 else None
     return {
         "stage": "final" if final else "practice", "seen_to": str(index[-1])[:10],
         "stock": stock.name, "timeframe": tf.key, "strategy": s, "text": describe(s),
         "cost": cost, "start": stamp(0), "end": stamp(-1),
-        "days": int(day_of[-1] - day_of[start] + 1), "bars": len(eq),
+        "days": n_days, "bars": len(eq),
         "verdict": {**v, "title": title if sc.n else "No trades", "text": why},
         "trades": {"n": sc.n, "days": sc.days, "net": avg, "gross": avg + cost if sc.n else 0.0,
                    "excess": sc.mean, "half": half if np.isfinite(half) else None,
@@ -547,8 +567,8 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
                    "held": float(np.sum(tp.sell - tp.buy) / len(eq)),
                    "best": float(net.max()) if sc.n else None,
                    "worst": float(net.min()) if sc.n else None},
-        "money": {"strategy": float(eq[-1]), "hold": float(hold[-1]),
-                  "drawdown": float(100 * np.max(1 - eq / np.maximum(peak, 1e-9)))},
+        "money": {"strategy": growth(eq, n_days), "hold": growth(hold, n_days),
+                  "sp500": None if fund is None else growth(fund, n_days)},
         "luck": {"n": len(t_luck), "p": p_sim, "edges": bins.tolist(),
                  "counts": np.histogram(np.clip(t_luck, -4, 4), bins)[0].tolist()},
         "alpha": daily_alpha(eq, close, day_of[start:]),
@@ -556,7 +576,8 @@ def test_strategy(stock: Stock, strategy: dict, cost: float = 0.02, tries: int =
         "suggestion": suggest(stock, m, s, tr, net, excess, day, cost)
         if sc.n and not final else None,
         "charts": {"times": [stamp(i) for i in idx], "strategy": eq[idx].round(2).tolist(),
-                   "hold": hold[idx].round(2).tolist()},
+                   "hold": hold[idx].round(2).tolist(),
+                   "sp500": None if fund is None else fund[idx].round(2).tolist()},
         "recent": [{"opened": stamp(tp.buy[i]), "closed": stamp(tp.sell[i]),
                     "in": float(m.fill[0, tr.buy[i]]), "out": float(m.fill[0, tr.sell[i]]),
                     "net": float(net[i]), "why": REASONS[tr.reason[i]]} for i in reversed(recent)],
