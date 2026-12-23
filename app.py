@@ -1,0 +1,180 @@
+"""Test your own trading strategy: opens a page in your browser where you pick a stock, choose
+rules and see whether they work.
+
+    python app.py                # then use the page that opens; Ctrl+C here to stop
+    python app.py --port 9000    # if 8765 is taken
+    python app.py --no-browser   # only print the address
+
+Everything runs on this computer. Prices are downloaded from Yahoo Finance when you press Test.
+No real money is involved and nothing here can place an order. Type SIM-REVERT, SIM-TREND or
+SIM-GBM as the stock to practice without internet. Strategies you try are remembered in
+strategy_log/ (not committed), because the verdict gets stricter the more you try.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import ssl
+import threading
+import time
+import urllib.error
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+os.environ["BAR_MINUTES"] = "5"  # the page has its own choice of bar size, per test
+
+from analysis.attempts import Attempts
+from analysis.verdict import Stock, load_stock, test_strategy
+from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
+
+HERE = Path(__file__).resolve().parent
+PAGE = HERE / "dashboard" / "app.html"
+LOG = HERE / "strategy_log" / "tests.json"
+KEEP = 600  # seconds to reuse downloaded prices
+
+
+class Tester:
+    """Runs tests one at a time, remembering prices for a while and strategies for good."""
+
+    def __init__(self, log=LOG, load=load_stock, n_paths: int = 1000):
+        self.attempts, self.load, self.n_paths = Attempts(log), load, n_paths
+        self.cache: dict[tuple, tuple[float, Stock]] = {}
+        self.lock = threading.Lock()
+
+    def stock(self, ticker: str, tf) -> Stock:
+        old = self.cache.get((ticker, tf.key))
+        if old and time.time() - old[0] < KEEP:
+            return old[1]
+        try:
+            s = self.load(ticker, tf)
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                raise RuleError(f"Yahoo Finance does not know the stock symbol {ticker}.") from err
+            raise RuleError(f"Yahoo Finance refused the download (error {err.code}). "
+                            "Wait a minute and try again.") from err
+        except urllib.error.URLError as err:
+            if isinstance(err.reason, ssl.SSLCertVerificationError):
+                raise RuleError("Python cannot check Yahoo's security certificate. On a Mac, open "
+                                "Applications > Python and run Install Certificates.command.") from err
+            raise RuleError("Could not reach Yahoo Finance. Check the internet connection, or "
+                            "use SIM-REVERT as the stock to practice offline.") from err
+        except TimeoutError as err:
+            raise RuleError("Yahoo Finance took too long to answer. Try again.") from err
+        self.cache[(ticker, tf.key)] = (time.time(), s)
+        return s
+
+    def test(self, ask: dict) -> dict:
+        ticker = str(ask.get("ticker", "")).strip().upper()
+        if not re.fullmatch(r"[A-Z0-9.^=-]{1,15}", ticker):
+            raise RuleError("Enter a stock symbol, such as AAPL.")
+        if ask.get("timeframe") not in TIMEFRAMES:
+            raise RuleError("Choose a price bar size.")
+        tf = TIMEFRAMES[ask["timeframe"]]
+        cost = _number(ask.get("cost"), "Trading cost", 0, 10)
+        strategy = clean_strategy(ask.get("strategy"), tf)
+        with self.lock:
+            stock = self.stock(ticker, tf)
+            tries = self.attempts.tries(ticker, tf.key, strategy)
+            result = test_strategy(stock, strategy, cost, tries, self.n_paths)
+            self.attempts.add(result)
+        return result
+
+
+def tidy(x):
+    """JSON has no NaN or infinity."""
+    if isinstance(x, dict):
+        return {k: tidy(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [tidy(v) for v in x]
+    return None if isinstance(x, float) and not math.isfinite(x) else x
+
+
+def handler(tester: Tester):
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, code: int, body, kind="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(tidy(body)).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def local(self) -> bool:
+            """Refuse requests that another web site made the browser send here."""
+            host = self.headers.get("Host", "").rsplit(":", 1)[0]
+            origin = self.headers.get("Origin")
+            ok = host in ("127.0.0.1", "localhost") and (
+                origin is None or origin == f"http://{self.headers.get('Host')}")
+            if not ok:
+                self.reply(403, {"error": "Open this page at the address app.py printed."})
+            return ok
+
+        def do_GET(self):
+            if not self.local():
+                return
+            if self.path == "/":
+                self.reply(200, PAGE.read_bytes(), "text/html")
+            elif self.path == "/api/history":
+                self.reply(200, tester.attempts.items[::-1])
+            else:
+                self.reply(404, {"error": "Not found."})
+
+        def do_POST(self):
+            if not self.local():
+                return
+            if self.path != "/api/test":
+                return self.reply(404, {"error": "Not found."})
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if size > 100_000:
+                    return self.reply(413, {"error": "That strategy is too long."})
+                ask = json.loads(self.rfile.read(size))
+                if not isinstance(ask, dict):
+                    raise ValueError
+            except ValueError:
+                return self.reply(400, {"error": "The request was not readable."})
+            try:
+                self.reply(200, tester.test(ask))
+            except RuleError as err:
+                self.reply(400, {"error": str(err)})
+            except Exception as err:  # keep the page alive; details go to the terminal
+                self.log_error("%r", err)
+                import traceback
+                traceback.print_exc()
+                self.reply(500, {"error": f"Something went wrong: {err}. "
+                                          "Details are in the terminal window."})
+
+        def log_request(self, *args):
+            pass
+
+    return Handler
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler(Tester()))
+    except OSError:
+        ap.error(f"port {args.port} is in use; is app.py already running? "
+                 f"Otherwise try --port {args.port + 1}")
+    url = f"http://localhost:{args.port}/"
+    print(f"Strategy tester running at {url}\nPress Ctrl+C to stop.")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

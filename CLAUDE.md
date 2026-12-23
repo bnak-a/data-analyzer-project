@@ -3,6 +3,11 @@
 Read README.md first: it describes the goal, everything built so far, the latest results
 and the open issues.
 
+The main product is app.py: a person picks a stock, enters their own rules, and gets a verdict
+(works, doesn't work, not enough trades to tell). The search for a winning strategy ended on
+2026-12-23 with no strategy beating its costs; do not restart it unless asked. README.md, "Where
+the project stands", has the reasons, the choices made and what is next.
+
 Goal: take a chosen stock (or any GBM-modelable series), fit GBM on 5-minute trading-hours
 bars, run a strategy on the real history and on GBM paths, grade it with QR regression and
 its residuals, adjust it from the residuals, and show effectiveness per stock in a dashboard
@@ -12,6 +17,12 @@ Conventions:
 - 5-minute bars, 78 per day (10-minute, 39 per day, with --bar-minutes 10; write windows with
   bars_for(minutes) or BARS_PER_DAY, never as fixed bar counts), annualized mu/sigma; strategy windows are in bars.
 - Volatility is trading-hours only (overnight gaps dropped).
+  Exception: app.py (analysis/verdict.py, trading/rules.py) has its own bar sizes per test
+  (TIMEFRAMES) and includes overnight gaps, because a trade held overnight really gets them.
+- A verdict must stay hard to fool: any change to analysis/verdict.py has to keep false "works"
+  on no-edge paths under 5% (test_luck_rarely_passes), and count every strategy tried.
+- The page is one plain HTML file (dashboard/app.html) and app.py uses only the standard library
+  for the server. It listens on this computer only. Keep it that way.
 - All regressions go through regression.fit_ols (reduced QR).
 - Null paths and refinement paths come from simulation.HistoryModel (history-shaped GBM).
 - improve_cli.py keeps the last 30% of days as an exam that can be taken once. Do not look at
