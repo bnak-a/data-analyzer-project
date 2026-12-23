@@ -56,16 +56,19 @@ def parse_chart(res, interval="5m", name=None, field="close") -> pd.Series:
     tz = res["meta"].get("exchangeTimezoneName", "America/New_York")
     values = res["indicators"]["quote"][0][field]
     step = pd.Timedelta(interval.replace("m", "min"))
-    idx = (pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert(tz)
-           .tz_localize(None) + step)
-    s = pd.Series(values, index=idx, dtype=float, name=name).dropna()
+    start = pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert(tz).tz_localize(None)
+    s = pd.Series(values, index=start + step, dtype=float, name=name)
     reg = res["meta"].get("currentTradingPeriod", {}).get("regular")
     if reg:  # drop the stray print stamped after the closing bell
         # Session start + 6.5 hours, not today's own end: on a half day that end is 13:00
         # and would cut every past afternoon.
         open_ = pd.Timestamp(reg["start"], unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
         tod = s.index - s.index.normalize()
-        s = s[tod <= open_ - open_.normalize() + SESSION]
+        bell = open_ - open_.normalize() + SESSION
+        before = start - start.normalize() < bell
+        s.index = s.index.where(tod <= bell, s.index.normalize() + bell)  # 15:30-16:00 hour bar
+        s = s[before]
+    s = s.dropna()
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 

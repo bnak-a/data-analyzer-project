@@ -82,6 +82,7 @@ footer{color:var(--text-secondary);font-size:12px;margin-top:20px}
  <div class="card"><h2>Trades and refinement</h2><p class="note">What the rule did on unseen bars, and what the simulations expected.</p><div id="t_refine"></div></div>
  <div class="card"><h2>How the simulated paths follow the stock</h2><p class="note">Volatility by time of day, relative to the stock's average.</p><div id="c_season"></div><div id="t_vol"></div></div>
 </div>
+<div class="card full" id="loop" hidden><h2>Refining the rules on many stocks</h2><p class="note" id="loop_note"></p><div id="t_loop"></div></div>
 <footer id="foot"></footer>
 </div></div>
 <div class="tip" id="tip"></div>
@@ -211,7 +212,14 @@ function render(){
   lineChart($('c_season'),{x:V.season.map((_,i)=>{const m=570+BM*(i+1);return `${Math.floor(m/60)}:${String(m%60).padStart(2,'0')}`}),yfmt:v=>fmt(v,1)+'x',series:[{name:'Volatility',values:V.season,color:css('--series-1')}]});
   $('foot').textContent=`${R.settings.n_paths} simulated paths per set · cost ${R.settings.cost_bps} bp per unit traded · settings and residual model fit on first ${R.settings.train_frac*100}% of history · generated ${DATA.generated}. Stocks named SIM-… are synthetic series, not real market data.`;
 }
-render();
+function renderLoop(){
+  const L=DATA.improvement;if(!L)return;$('loop').hidden=false;
+  const V={'makes money':'Makes money','ruled out':'Ruled out','too few trades':'Too few trades to tell'};
+  $('loop_note').textContent=`Each rule was refined on simulated paths or on the learning period, then checked on real prices it had not seen (${Object.entries(L.dates).map(([s,d])=>`${s} bars: ${d[2]} to ${d[3]}`).join('; ')}). Profit is per trade, after costs, beyond the market's move; 1 bp = 0.01%. "Ruled out" means enough trades to exclude an edge of ${L.target_bps} bp.`;
+  $('t_loop').innerHTML='<div style="overflow-x:auto">'+table(['Rule','Bars','Refined on','Real trades','Profit per trade','t','Result'],L.versions.map(r=>[
+    r.text+(r.variant=='relative'?' (stock against the market)':''),r.scale,r.source=='simulated'?'simulated paths':'learning period',r.check.n.toLocaleString(),`${fmt(r.check.mean,1)} bp`,fmt(r.check.t,1),V[r.check.verdict]]))+'</div>';
+}
+render();renderLoop();
 </script>
 </body>
 </html>

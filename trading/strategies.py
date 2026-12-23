@@ -120,12 +120,13 @@ def trailing_std(r: np.ndarray, w: int) -> np.ndarray:
     return out
 
 
-def move_score(prices, lookback: int) -> np.ndarray:
-    """Last `lookback` bars' log move in units of its normal size (last day's volatility)."""
+def move_score(prices, lookback: int, vol_bars: int = BARS_PER_DAY) -> np.ndarray:
+    """Last `lookback` bars' log move in units of its normal size, judged by the volatility of
+    the last `vol_bars` bars (default one day)."""
     if lookback < 1:
         raise ValueError("lookback must be >= 1")
     lp = np.log(_as_paths(prices))
-    sd = np.pad(trailing_std(np.diff(lp, axis=1), BARS_PER_DAY), ((0, 0), (1, 0)),
+    sd = np.pad(trailing_std(np.diff(lp, axis=1), vol_bars), ((0, 0), (1, 0)),
                 constant_values=np.nan)
     z = np.full(lp.shape, np.nan)
     if lookback < lp.shape[1]:

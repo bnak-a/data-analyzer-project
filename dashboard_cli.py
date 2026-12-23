@@ -96,6 +96,9 @@ def main(argv=None) -> int:
 
     print_pooled(reports)
     data = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"), "reports": reports}
+    loop = HERE / "dashboard" / "improvement.json"  # written by improve_cli.py
+    if loop.exists():
+        data["improvement"] = json.loads(loop.read_text())
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_name(f"results{SUFFIX}.json").write_text(json.dumps(data, default=float))

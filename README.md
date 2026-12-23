@@ -30,7 +30,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 146 tests, ~15 s
+python -m pytest -q                                   # 156 tests, ~30 s
 
 python dashboard_cli.py --demo                        # synthetic SIM-* series, no internet
 python dashboard_cli.py --ticker AAPL NVDA SPY TSLA   # last ~60 days from Yahoo Finance
@@ -39,6 +39,7 @@ python dashboard_cli.py --csv prices.csv:XYZ          # your own file (Datetime,
 
 python dashboard_cli.py --ticker AAPL --bar-minutes 10   # 10-minute bars, any tool
 
+python improve_cli.py                                 # refine the rules on ~400 stocks
 python paper_trade.py --ticker AAPL                   # pretend money on live prices
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
 python -m trading.tune_demo                           # tune on GBM paths, score on fresh ones
@@ -54,6 +55,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `trading/` | Strategies, backtester, QR alpha regression, tuning, refinement on simulated paths |
 | `analysis/` | Per-stock pipeline: calibrate → simulate → tune → grade → adjust |
 | `dashboard/` | `template.html` (source), `index.html` + `results.json` (generated) |
+| `improve_cli.py` | Refines the short-timeframe rules in rounds on ~400 stocks |
 | `paper_trade.py` | Trades pretend money on live 5-minute prices |
 | `cli.py` | Regression CLI on any CSV |
 | `backtest_cli.py` | Strategy backtest + alpha test on GBM paths |
@@ -192,6 +194,25 @@ since it is not a whole number of 10-minute bars). Ten-minute results never over
 ones: the dashboard goes to `dashboard/index_10min.html` (not committed) and pretend accounts to
 `paper_log/10min/`. To run the tests on 10-minute bars, set `BAR_MINUTES=10`.
 
+### 9. Refinement loop on ~400 stocks (2026-12-23)
+
+`improve_cli.py` / `analysis/improve.py` refine the short-timeframe rules until there are enough
+trades to judge them:
+
+1. **Learn** one short-term pattern for all stocks together, by QR regression.
+2. **Simulate** history-shaped GBM paths carrying it, and tune the rule on them after costs.
+3. **Refine from residuals:** regress each trade's profit (QR) on the size of the move,
+   volatility, time of day and trend. If they explain it, drop the poor trades, and keep the
+   change only if it helps on fresh paths too. Repeat.
+4. **Measure** on fresh paths until there are enough trades for an 80% chance of detecting a
+   2 bp edge. A second version of each rule is refined on real prices from the learning period.
+5. **Check** on later real prices. Fills use the next bar's opening price.
+6. **Exam**, once, on the last 30% of days, only for a rule that made money beyond luck in the
+   check period.
+
+It uses 5-minute bars (60 days exist) and hourly bars (3 years exist, so far more trades). Many
+stocks moving together on one day count as one event, so t statistics are clustered by day.
+
 ## Trading pretend money on live prices
 
 ```bash
@@ -205,6 +226,32 @@ It fits and refines the strategy at the start of each run, then decides at every
 runs in `paper_log/` (not committed). There is no broker connection and it cannot place a real
 order. It trades even when the simulations advise against it, because the point is to test the
 strategy's accuracy on prices nobody has seen yet.
+
+## Refinement results (2026-12-23, ~420 stocks)
+
+Profit per trade after costs (2 bp per round trip, 4 bp for a stock against the market) and
+beyond the market's move, on real check-period prices: 12 days of 5-minute bars, 133 days of
+hourly bars.
+
+| Bars | Versions | Trades per version | Profit per trade | Result |
+|---|---|---|---|---|
+| 5-minute | 8 | 968 to 3,415 | -7.3 to +4.1 bp | 1 ruled out, 7 too few independent trades to tell |
+| Hourly | 8 | 12,420 to 21,762 | -4.1 to -2.2 bp | all 8 ruled out: no 2 bp edge |
+
+- **No version made money beyond luck**, so none went to the exam. Those days are still unused
+  and can give a fair test to a better idea.
+- On simulated paths (6,416 to 58,757 trades per version) no version beat its costs either.
+- **There is a real pattern, but it is smaller than the cost of trading it.** Over 5 minutes,
+  stocks tend to reverse part of their last move (t = -6.6). Trading it earned about 2.4 bp
+  before costs on simulated paths, against a 2 bp cost, and lost 2.6 bp after costs on real ones.
+- The residual step never found a filter to keep: nothing known at entry separated good trades
+  from bad ones.
+- A stronger version forecasts each move by QR from up to 14 inputs and trades only when the
+  forecast exceeds the cost. For 5 minutes ahead it is right more often than chance (t = 3.4)
+  but by only 0.26 bp. At the hourly scale it has no skill over about 175,000 or more cases.
+- Costs assume very liquid stocks. Smaller names in the list cost more, so real results would
+  be worse. The list holds today's large companies, which flatters buying; measuring against
+  the average stock removes most of that.
 
 ## Latest results (generated 2026-12-22, 2026-09-29 to 2026-12-22, 200 paths, 1 bp cost)
 
@@ -241,6 +288,8 @@ simulations approved neither short-timeframe rule on any stock here either. Reve
 
 ## Open issues and guesses to revisit
 
+- **The next idea needs new information.** Past prices alone do not cover costs here. Untested:
+  volume, news or earnings times, holding overnight, and lower-cost order types.
 - **Little unseen data.** 19 trading days per stock. Yahoo keeps only ~60 days of 5-minute bars;
   paper trading adds genuinely new days, and a longer 5-minute history needs a paid source.
 - **Backtest fills are slightly generous.** It trades at the same closing price that triggered

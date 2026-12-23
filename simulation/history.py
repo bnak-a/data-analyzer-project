@@ -38,18 +38,19 @@ from regression import fit_ols
 from .gbm import BAR_MINUTES, BARS_PER_DAY, DT, bars_for
 
 SIGNAL_WINDOWS = (1, bars_for(30), bars_for(60))  # GUESS: last bar, 30 and 60 minutes
+BIG = 2.0                    # GUESS: a "big" past move is over 2 normal ones
 H_MAX = 25.0                 # GUESS: cap on simulated variance, 25x normal (5x volatility)
 
 
-def bar_slots(index) -> tuple[np.ndarray, np.ndarray]:
+def bar_slots(index, minutes: int = BAR_MINUTES, day_bars: int = BARS_PER_DAY) -> tuple[np.ndarray, np.ndarray]:
     """(slot, new_day) per bar. slot is the bar's position in the day, 0 = the first bar;
     new_day marks each day's first bar, whose return is an overnight move."""
     idx = pd.DatetimeIndex(index)
     day = idx.normalize()
-    minutes = ((idx - day) / pd.Timedelta(minutes=1)).to_numpy()
-    slot = np.round((minutes - minutes.min()) / BAR_MINUTES).astype(int)
+    tod = ((idx - day) / pd.Timedelta(minutes=1)).to_numpy()
+    slot = np.round((tod - tod.min()) / minutes).astype(int)
     new_day = np.concatenate([[True], np.asarray(day[1:] != day[:-1])])
-    return np.clip(slot, 0, BARS_PER_DAY - 1), new_day
+    return np.clip(slot, 0, day_bars - 1), new_day
 
 
 @dataclass(frozen=True)
@@ -60,11 +61,13 @@ class HistoryModel:
     a: float                # GARCH: reaction to the last shock
     b: float                # GARCH: persistence
     shocks: np.ndarray      # standardized shocks, mean 0 and variance 1
-    signal: np.ndarray      # (3,) shrunk coefficients on SIGNAL_WINDOWS
+    signal: np.ndarray      # shrunk coefficients, one per window, then optionally one per
+                            # window that counts only when that past move was big
     signal_raw: np.ndarray  # before shrinkage
     signal_t: np.ndarray    # t statistics before shrinkage
     signal_p: float         # F-test p-value
     shrink: float           # 0 = pattern indistinguishable from noise, 1 = taken at face value
+    windows: tuple[int, ...] = SIGNAL_WINDOWS
 
 
 def _garch_h(x2: np.ndarray, a: float, b: float) -> np.ndarray:
@@ -90,17 +93,32 @@ def _fit_garch(x: np.ndarray) -> tuple[float, float]:
     return unpack(best.x)
 
 
-def _signal_features(y: np.ndarray) -> np.ndarray:
-    """(n, 3): sum of the last k standardized returns / sqrt(k), known before each bar."""
+def signal_features(y: np.ndarray, windows=SIGNAL_WINDOWS, big: bool = False) -> np.ndarray:
+    """(n, k): sum of the last w standardized returns / sqrt(w), known before each bar. With
+    big=True, a second set of columns repeats them only where they exceed BIG."""
     c = np.concatenate([[0.0], np.cumsum(y)])
-    X = np.full((len(y), len(SIGNAL_WINDOWS)), np.nan)
-    for j, k in enumerate(SIGNAL_WINDOWS):
-        X[k:, j] = (c[k:-1] - c[:-k - 1]) / np.sqrt(k)
-    return X
+    X = np.full((len(y), len(windows)), np.nan)
+    for j, w in enumerate(windows):
+        X[w:, j] = (c[w:-1] - c[:-w - 1]) / np.sqrt(w)
+    return np.column_stack([X, np.where(np.abs(X) > BIG, X, 0 * X)]) if big else X
 
 
-def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
-    """Fit the model to one price path. slots and new_day come from bar_slots()."""
+@dataclass(frozen=True)
+class Shape:
+    """A path's volatility pattern, and its returns with that pattern divided out."""
+
+    mu: float
+    sigma: float
+    season: np.ndarray
+    a: float
+    b: float
+    y: np.ndarray      # standardized intraday returns
+    kept: np.ndarray   # index into prices of the bar each y ends on
+
+
+def fit_shape(prices, slots, new_day, dt: float = DT, day_bars: int = BARS_PER_DAY,
+              smooth: int = 2 * bars_for(10) + 1) -> Shape:
+    """Fit sigma, time-of-day volatility and clustering. slots, new_day: see bar_slots()."""
     P = np.asarray(prices, dtype=float)
     r = np.diff(np.log(P))
     slot, ok = np.asarray(slots)[1:], ~np.asarray(new_day)[1:]
@@ -112,9 +130,9 @@ def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
 
     # Time-of-day volatility, smoothed over neighbouring bars (GUESS: 10 min each side).
     d2 = (r - r.mean()) ** 2
-    n = np.bincount(slot, minlength=BARS_PER_DAY).astype(float)
-    s2 = np.bincount(slot, weights=d2, minlength=BARS_PER_DAY)
-    w = np.ones(2 * bars_for(10) + 1)
+    n = np.bincount(slot, minlength=day_bars).astype(float)
+    s2 = np.bincount(slot, weights=d2, minlength=day_bars)
+    w = np.ones(smooth)
     n_s, s2_s = np.convolve(n, w, "same"), np.convolve(s2, w, "same")
     var = np.where(n_s > 0, s2_s / np.maximum(n_s, 1), d2.mean())
     season = np.sqrt(var / np.average(var, weights=np.maximum(n, 1e-9)))
@@ -122,18 +140,23 @@ def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
     x = (r - r.mean()) / (sigma * np.sqrt(dt) * season[slot])
     x /= x.std()
     a, b = _fit_garch(x)
-    y = x / np.sqrt(_garch_h(x * x, a, b))
+    return Shape(float(mu), float(sigma), season, float(a), float(b),
+                 x / np.sqrt(_garch_h(x * x, a, b)), np.flatnonzero(ok) + 1)
 
-    X = _signal_features(y)
+
+def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
+    """Fit the model to one price path, including its own short-term signal."""
+    sh = fit_shape(prices, slots, new_day, dt)
+    X = signal_features(sh.y)
     keep = np.isfinite(X).all(axis=1)
-    fit = fit_ols(np.column_stack([np.ones(keep.sum()), X[keep]]), y[keep],
+    fit = fit_ols(np.column_stack([np.ones(keep.sum()), X[keep]]), sh.y[keep],
                   names=("const",) + tuple(f"last_{k * BAR_MINUTES}min" for k in SIGNAL_WINDOWS))
     raw = np.asarray(fit.beta)[1:]
     F = float(fit.fvalue)
     shrink = max(0.0, 1.0 - 1.0 / F) if F > 0 else 0.0
     e = np.asarray(fit.resid)
     e = (e - e.mean()) / e.std()
-    return HistoryModel(float(mu), float(sigma), season, float(a), float(b), e, shrink * raw,
+    return HistoryModel(sh.mu, sh.sigma, sh.season, sh.a, sh.b, e, shrink * raw,
                         raw, np.asarray(fit.tvalues)[1:], float(fit.f_pvalue), float(shrink))
 
 
@@ -148,7 +171,7 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
     e = model.shocks[rng.integers(0, len(model.shocks), (T, n_paths))]
     base = model.sigma * np.sqrt(dt) * model.season[slots]
     use_signal = signal and np.any(model.signal != 0)
-    lag = max(SIGNAL_WINDOWS)
+    lag, k = max(model.windows), len(model.windows)
     past = np.zeros((lag + T, n_paths))  # standardized returns, zero before the start
     filled = lag
     h = np.ones(n_paths)
@@ -158,8 +181,11 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
             continue
         y = e[t]
         if use_signal:
-            y = y + sum(c / np.sqrt(k) * past[filled - k:filled].sum(axis=0)
-                        for c, k in zip(model.signal, SIGNAL_WINDOWS))
+            for j, w in enumerate(model.windows):
+                z = past[filled - w:filled].sum(axis=0) / np.sqrt(w)
+                y = y + model.signal[j] * z
+                if len(model.signal) > k:
+                    y = y + model.signal[k + j] * np.where(np.abs(z) > BIG, z, 0.0)
             past[filled] = y
             filled += 1
         s = base[t] * np.sqrt(h)

@@ -1,0 +1,1558 @@
+{
+ "target_bps": 2.0,
+ "dates": {
+  "5-minute": [
+   "2026-09-29",
+   "2026-11-09",
+   "2026-11-10",
+   "2026-11-25",
+   "2026-11-27",
+   "2026-12-22"
+  ],
+  "hourly": [
+   "2024-01-26",
+   "2025-05-28",
+   "2025-05-29",
+   "2025-12-05",
+   "2025-12-08",
+   "2026-09-28"
+  ]
+ },
+ "versions": [
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "strategy": "reversion",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.035252444537112064,
+     -0.0017121636009110254,
+     0.00503402021161123,
+     0.008788409456609554,
+     0.002205257709639143,
+     0.004287157197340218
+    ],
+    "t": [
+     -6.586594829096786,
+     -0.2916290817154617,
+     0.7856537391794541,
+     2.149899949927954,
+     0.4121213898806627,
+     0.5673913526174175
+    ],
+    "p": 2.168734732361144e-05,
+    "shrink": 0.8830210831021547,
+    "bars": 958440
+   },
+   "sim": {
+    "n": 6416,
+    "mean": 0.3927853951107499,
+    "se": 0.5189008547747891,
+    "sd": 43.05857195445129,
+    "clusters": 1642,
+    "t": 0.7569565389928385,
+    "needed": 2866,
+    "detectable": 1.2902339305021284,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 3.5+ normal moves over 5 min, hold 5 min",
+     "mean": 0.4579463950850783,
+     "t": 0.7532816435414726,
+     "n": 6408
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 6395,
+     "f_pvalue": 0.05475290643279628,
+     "bps_per_sd": {
+      "size": 0.901,
+      "vol_level": 1.57,
+      "vol_ratio": 0.806,
+      "clock": 0.56,
+      "day_move": 0.749
+     },
+     "t": {
+      "size": 1.29,
+      "vol_level": 1.55,
+      "vol_ratio": 1.25,
+      "clock": 1.3,
+      "day_move": 1.4
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 1,
+    "entry": 3.5,
+    "hold": 1,
+    "gates": []
+   },
+   "text": "buy after a fall of 3.5+ normal moves over 5 min, hold 5 min",
+   "win_rate": 0.4901315789473684,
+   "check": {
+    "n": 1520,
+    "mean": -2.5550272514670103,
+    "se": 1.153896700739666,
+    "sd": 38.099137805578856,
+    "clusters": 12,
+    "t": -2.214259950504406,
+    "needed": 3129,
+    "detectable": 2.869135138031211,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 1520,
+    "mean": -2.1143709491930336,
+    "se": 1.5879449343809215,
+    "sd": 40.61974806042776,
+    "clusters": 12,
+    "t": -1.3315140238268686,
+    "needed": 5925,
+    "detectable": 3.9483851592352077,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "strategy": "reversion",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 2+ normal moves over 60 min, hold 15 min",
+     "mean": 3.5261097711601392,
+     "t": 3.159894749514907,
+     "n": 2989
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 2989,
+     "f_pvalue": 0.05243307927442908,
+     "bps_per_sd": {
+      "size": -0.113,
+      "vol_level": -0.402,
+      "vol_ratio": 0.235,
+      "clock": -2.019,
+      "day_move": -1.638
+     },
+     "t": {
+      "size": -0.1,
+      "vol_level": -0.19,
+      "vol_ratio": 0.11,
+      "clock": -1.3,
+      "day_move": -0.94
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 12,
+    "entry": 2.0,
+    "hold": 3,
+    "gates": []
+   },
+   "text": "buy after a fall of 2+ normal moves over 60 min, hold 15 min",
+   "win_rate": 0.5551936301121969,
+   "check": {
+    "n": 2763,
+    "mean": 0.3235965879967738,
+    "se": 2.9472511608273724,
+    "sd": 62.55911126165316,
+    "clusters": 12,
+    "t": 0.10979606770463755,
+    "needed": 37096,
+    "detectable": 7.328265919048576,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 2763,
+    "mean": 1.9103891891315379,
+    "se": 3.508732555555999,
+    "sd": 71.27613966536586,
+    "clusters": 12,
+    "t": 0.5444670287299268,
+    "needed": 52577,
+    "detectable": 8.724375291693477,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "strategy": "breakout",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.035252444537112064,
+     -0.0017121636009110254,
+     0.00503402021161123,
+     0.008788409456609554,
+     0.002205257709639143,
+     0.004287157197340218
+    ],
+    "t": [
+     -6.586594829096786,
+     -0.2916290817154617,
+     0.7856537391794541,
+     2.149899949927954,
+     0.4121213898806627,
+     0.5673913526174175
+    ],
+    "p": 2.168734732361144e-05,
+    "shrink": 0.8830210831021547,
+    "bars": 958440
+   },
+   "sim": {
+    "n": 20521,
+    "mean": -1.4673172439726703,
+    "se": 0.7627773865579319,
+    "sd": 109.52664389484717,
+    "clusters": 7848,
+    "t": -1.9236506873833883,
+    "needed": 18542,
+    "detectable": 1.8966267958527896,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 2.5+ normal moves over 60 min, hold 120 min",
+     "mean": -0.34915206210385835,
+     "t": -0.20659117855643377,
+     "n": 4121
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 4072,
+     "f_pvalue": 0.7021172074835762,
+     "bps_per_sd": {
+      "size": 2.639,
+      "vol_level": 2.322,
+      "vol_ratio": 0.222,
+      "clock": 0.445,
+      "day_move": -0.964
+     },
+     "t": {
+      "size": 1.46,
+      "vol_level": 0.79,
+      "vol_ratio": 0.12,
+      "clock": 0.28,
+      "day_move": -0.57
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 12,
+    "entry": 2.5,
+    "hold": 24,
+    "gates": []
+   },
+   "text": "buy after a rise of 2.5+ normal moves over 60 min, hold 120 min",
+   "win_rate": 0.5485537190082644,
+   "check": {
+    "n": 968,
+    "mean": 4.127599326200638,
+    "se": 4.302067766197455,
+    "sd": 98.03934940701112,
+    "clusters": 12,
+    "t": 0.9594454458928648,
+    "needed": 27691,
+    "detectable": 10.696983348922275,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 968,
+    "mean": 18.23763273140284,
+    "se": 23.103826511320737,
+    "sd": 119.52898080797104,
+    "clusters": 12,
+    "t": 0.7893771502511288,
+    "needed": 798641,
+    "detectable": 57.447083802315845,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "strategy": "breakout",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 1.5+ normal moves over 60 min, hold 120 min",
+     "mean": -1.9063251802195427,
+     "t": -0.7296983160475483,
+     "n": 4259
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 4259,
+     "f_pvalue": 0.28850029236725444,
+     "bps_per_sd": {
+      "size": -0.672,
+      "vol_level": -7.417,
+      "vol_ratio": 0.114,
+      "clock": 3.251,
+      "day_move": -2.69
+     },
+     "t": {
+      "size": -0.39,
+      "vol_level": -1.76,
+      "vol_ratio": 0.06,
+      "clock": 1.68,
+      "day_move": -0.67
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 12,
+    "entry": 1.5,
+    "hold": 24,
+    "gates": []
+   },
+   "text": "buy after a rise of 1.5+ normal moves over 60 min, hold 120 min",
+   "win_rate": 0.49136163982430453,
+   "check": {
+    "n": 3415,
+    "mean": -2.75100983384691,
+    "se": 3.8007331953680095,
+    "sd": 101.86837315996003,
+    "clusters": 12,
+    "t": -0.7238102998651924,
+    "needed": 76249,
+    "detectable": 9.450427541843077,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 3415,
+    "mean": 3.731076036956227,
+    "se": 19.492221004678694,
+    "sd": 126.47471584275719,
+    "clusters": 12,
+    "t": 0.1914135919175481,
+    "needed": 2005495,
+    "detectable": 48.466917503918964,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "strategy": "reversion",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.03904045467047065,
+     -0.005753204099580135,
+     0.0010994215943520118,
+     0.011829055739341964,
+     0.005876672373437142,
+     -0.003494945041910756
+    ],
+    "t": [
+     -7.302299611045162,
+     -1.4731291632317902,
+     0.23819220298441732,
+     2.9666938462984658,
+     1.348867908888902,
+     -0.7665028535736661
+    ],
+    "p": 2.7308707094987984e-08,
+    "shrink": 0.9408441587427306,
+    "bars": 958440
+   },
+   "sim": {
+    "n": 23261,
+    "mean": -0.19932203176879149,
+    "se": 0.7860743267129412,
+    "sd": 120.99754439688074,
+    "clusters": 6593,
+    "t": -0.25356639314539015,
+    "needed": 22629,
+    "detectable": 1.9545540518753612,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 3.5+ normal moves over 5 min, hold 120 min",
+     "mean": -1.2237327204393442,
+     "t": -0.773246918118231,
+     "n": 5850
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 5809,
+     "f_pvalue": 0.779687445259282,
+     "bps_per_sd": {
+      "size": 0.903,
+      "vol_level": -4.306,
+      "vol_ratio": -0.834,
+      "clock": 0.668,
+      "day_move": 0.892
+     },
+     "t": {
+      "size": 0.43,
+      "vol_level": -1.07,
+      "vol_ratio": -0.43,
+      "clock": 0.64,
+      "day_move": 0.58
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 1,
+    "entry": 3.5,
+    "hold": 24,
+    "gates": []
+   },
+   "text": "buy after a fall of 3.5+ normal moves over 5 min, hold 120 min",
+   "win_rate": 0.5053456878118318,
+   "check": {
+    "n": 1403,
+    "mean": -7.33151660583716,
+    "se": 8.563335484381968,
+    "sd": 116.70483169622278,
+    "clusters": 12,
+    "t": -0.8561519771365456,
+    "needed": 159020,
+    "detectable": 21.29251840415218,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 1403,
+    "mean": -7.33151660583716,
+    "se": 8.563335484381968,
+    "sd": 116.70483169622278,
+    "clusters": 12,
+    "t": -0.8561519771365456,
+    "needed": 159020,
+    "detectable": 21.29251840415218,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "strategy": "reversion",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 2.5+ normal moves over 30 min, hold 120 min",
+     "mean": 5.828996759636682,
+     "t": 1.7456550973630232,
+     "n": 2073
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 2073,
+     "f_pvalue": 0.33063720948501507,
+     "bps_per_sd": {
+      "size": 2.196,
+      "vol_level": -4.527,
+      "vol_ratio": -3.451,
+      "clock": -3.576,
+      "day_move": -2.675
+     },
+     "t": {
+      "size": 0.75,
+      "vol_level": -0.55,
+      "vol_ratio": -0.97,
+      "clock": -1.76,
+      "day_move": -0.44
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 6,
+    "entry": 2.5,
+    "hold": 24,
+    "gates": []
+   },
+   "text": "buy after a fall of 2.5+ normal moves over 30 min, hold 120 min",
+   "win_rate": 0.5170212765957447,
+   "check": {
+    "n": 1880,
+    "mean": -1.9980478689704162,
+    "se": 6.007445737703603,
+    "sd": 105.39253332210292,
+    "clusters": 12,
+    "t": -0.33259524200616203,
+    "needed": 104869,
+    "detectable": 14.937362802764385,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 1880,
+    "mean": -1.9980478689704162,
+    "se": 6.007445737703603,
+    "sd": 105.39253332210292,
+    "clusters": 12,
+    "t": -0.33259524200616203,
+    "needed": 104869,
+    "detectable": 14.937362802764385,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "strategy": "breakout",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.03904045467047065,
+     -0.005753204099580135,
+     0.0010994215943520118,
+     0.011829055739341964,
+     0.005876672373437142,
+     -0.003494945041910756
+    ],
+    "t": [
+     -7.302299611045162,
+     -1.4731291632317902,
+     0.23819220298441732,
+     2.9666938462984658,
+     1.348867908888902,
+     -0.7665028535736661
+    ],
+    "p": 2.7308707094987984e-08,
+    "shrink": 0.9408441587427306,
+    "bars": 958440
+   },
+   "sim": {
+    "n": 19417,
+    "mean": -5.862635436999424,
+    "se": 0.7482161724627538,
+    "sd": 105.03362699883904,
+    "clusters": 5001,
+    "t": -7.835483450862278,
+    "needed": 17052,
+    "detectable": 1.860420703066416,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 2.5+ normal moves over 30 min, hold 120 min",
+     "mean": -6.925127373802938,
+     "t": -5.119138609086258,
+     "n": 6435
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 6453,
+     "f_pvalue": 0.8985885143696252,
+     "bps_per_sd": {
+      "size": -1.29,
+      "vol_level": -1.475,
+      "vol_ratio": 0.052,
+      "clock": 0.145,
+      "day_move": 0.539
+     },
+     "t": {
+      "size": -0.91,
+      "vol_level": -0.68,
+      "vol_ratio": 0.04,
+      "clock": 0.14,
+      "day_move": 0.44
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 6,
+    "entry": 2.5,
+    "hold": 24,
+    "gates": []
+   },
+   "text": "buy after a rise of 2.5+ normal moves over 30 min, hold 120 min",
+   "win_rate": 0.4924202822791427,
+   "check": {
+    "n": 1913,
+    "mean": -4.474523264578777,
+    "se": 5.036288648256862,
+    "sd": 104.61888797421437,
+    "clusters": 12,
+    "t": -0.8884564760058936,
+    "needed": 74998,
+    "detectable": 12.52260511423503,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 1913,
+    "mean": -4.474523264578777,
+    "se": 5.036288648256862,
+    "sd": 104.61888797421437,
+    "clusters": 12,
+    "t": -0.8884564760058936,
+    "needed": 74998,
+    "detectable": 12.52260511423503,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "strategy": "breakout",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 3.5+ normal moves over 5 min, hold 60 min",
+     "mean": -4.8860464517222235,
+     "t": -1.3094046335253948,
+     "n": 1726
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 1726,
+     "f_pvalue": 0.19234008829696778,
+     "bps_per_sd": {
+      "size": 1.523,
+      "vol_level": -10.322,
+      "vol_ratio": -5.694,
+      "clock": 1.647,
+      "day_move": -0.768
+     },
+     "t": {
+      "size": 0.35,
+      "vol_level": -1.76,
+      "vol_ratio": -1.22,
+      "clock": 0.51,
+      "day_move": -0.4
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 1,
+    "entry": 3.5,
+    "hold": 12,
+    "gates": []
+   },
+   "text": "buy after a rise of 3.5+ normal moves over 5 min, hold 60 min",
+   "win_rate": 0.4882154882154882,
+   "check": {
+    "n": 1485,
+    "mean": -5.522470506108184,
+    "se": 5.956017135973949,
+    "sd": 93.27284776188868,
+    "clusters": 12,
+    "t": -0.9272086328887182,
+    "needed": 81423,
+    "detectable": 14.809486877451679,
+    "verdict": "too few trades"
+   },
+   "check_net": {
+    "n": 1485,
+    "mean": -5.522470506108184,
+    "se": 5.956017135973949,
+    "sd": 93.27284776188868,
+    "clusters": 12,
+    "t": -0.9272086328887182,
+    "needed": 81423,
+    "detectable": 14.809486877451679,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "strategy": "reversion",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.008162952745801316,
+     0.014469847462800996,
+     -0.015657707449756947,
+     0.01591959235405343,
+     -0.0013828718606268976,
+     0.0019225075967351877
+    ],
+    "t": [
+     -0.653005801945676,
+     0.9800116511182907,
+     -1.372041735315309,
+     1.215280139720561,
+     -0.09185847864025835,
+     0.2392000374409917
+    ],
+    "p": 0.7711237776702471,
+    "shrink": 0.0,
+    "bars": 831498
+   },
+   "sim": {
+    "n": 58757,
+    "mean": -1.9429200682736596,
+    "se": 0.39394073600836116,
+    "sd": 94.80761718159718,
+    "clusters": 1668,
+    "t": -4.9320110632895355,
+    "needed": 14094,
+    "detectable": 0.9795237366212639,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 1.5+ normal moves over 120 min, hold 360 min",
+     "mean": -2.3400088440554976,
+     "t": -6.0072622940477025,
+     "n": 58895
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 58594,
+     "f_pvalue": 0.6119859656928617,
+     "bps_per_sd": {
+      "size": -0.694,
+      "vol_level": 0.745,
+      "vol_ratio": -0.032,
+      "clock": -0.133,
+      "day_move": -0.228
+     },
+     "t": {
+      "size": -1.33,
+      "vol_level": 0.87,
+      "vol_ratio": -0.06,
+      "clock": -0.31,
+      "day_move": -0.41
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 2,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a fall of 1.5+ normal moves over 120 min, hold 360 min",
+   "win_rate": 0.498012798922196,
+   "check": {
+    "n": 14845,
+    "mean": -2.156467878137895,
+    "se": 0.9405281743251934,
+    "sd": 75.75609817923707,
+    "clusters": 133,
+    "t": -2.2928264532693126,
+    "needed": 20298,
+    "detectable": 2.338599661074491,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 14845,
+    "mean": -4.0406897128041805,
+    "se": 5.141419819524126,
+    "sd": 90.16085156899543,
+    "clusters": 133,
+    "t": -0.785909311949199,
+    "needed": 606534,
+    "detectable": 12.784011128648567,
+    "verdict": "too few trades"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "strategy": "reversion",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 1.5+ normal moves over 60 min, hold 60 min",
+     "mean": -0.5443529236304852,
+     "t": -1.216121749193048,
+     "n": 25983
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 25983,
+     "f_pvalue": 0.11652541297255926,
+     "bps_per_sd": {
+      "size": -1.045,
+      "vol_level": 0.524,
+      "vol_ratio": 1.412,
+      "clock": 0.516,
+      "day_move": -0.874
+     },
+     "t": {
+      "size": -1.46,
+      "vol_level": 0.84,
+      "vol_ratio": 2.52,
+      "clock": 1.26,
+      "day_move": -1.59
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 1,
+    "entry": 1.5,
+    "hold": 1,
+    "gates": []
+   },
+   "text": "buy after a fall of 1.5+ normal moves over 60 min, hold 60 min",
+   "win_rate": 0.5031247128021321,
+   "check": {
+    "n": 21762,
+    "mean": -2.6690633625923437,
+    "se": 0.5419456881866488,
+    "sd": 43.993698474406536,
+    "clusters": 133,
+    "t": -4.92496466116934,
+    "needed": 9880,
+    "detectable": 1.34753432944569,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 21762,
+    "mean": -1.8088856247745577,
+    "se": 1.932012158937152,
+    "sd": 51.036502815605154,
+    "clusters": 133,
+    "t": -0.9362703109330692,
+    "needed": 125553,
+    "detectable": 4.803899663424673,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "strategy": "breakout",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.008162952745801316,
+     0.014469847462800996,
+     -0.015657707449756947,
+     0.01591959235405343,
+     -0.0013828718606268976,
+     0.0019225075967351877
+    ],
+    "t": [
+     -0.653005801945676,
+     0.9800116511182907,
+     -1.372041735315309,
+     1.215280139720561,
+     -0.09185847864025835,
+     0.2392000374409917
+    ],
+    "p": 0.7711237776702471,
+    "shrink": 0.0,
+    "bars": 831498
+   },
+   "sim": {
+    "n": 48643,
+    "mean": -2.296291728741364,
+    "se": 0.4174920286720153,
+    "sd": 94.14859078354684,
+    "clusters": 1668,
+    "t": -5.500204964500884,
+    "needed": 13701,
+    "detectable": 1.0380834337622924,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+     "mean": -1.8502168877524023,
+     "t": -4.3326200743645344,
+     "n": 48406
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 48749,
+     "f_pvalue": 0.1626876765622867,
+     "bps_per_sd": {
+      "size": -1.016,
+      "vol_level": -0.672,
+      "vol_ratio": -0.098,
+      "clock": -0.532,
+      "day_move": 0.28
+     },
+     "t": {
+      "size": -1.66,
+      "vol_level": -0.62,
+      "vol_ratio": -0.15,
+      "clock": -1.1,
+      "day_move": 0.44
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 3,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+   "win_rate": 0.4806763285024155,
+   "check": {
+    "n": 12420,
+    "mean": -2.463685446868964,
+    "se": 0.8457042148226935,
+    "sd": 72.48606694783508,
+    "clusters": 132,
+    "t": -2.913176266226235,
+    "needed": 13730,
+    "detectable": 2.1028222695961425,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 12420,
+    "mean": -4.640346088588314,
+    "se": 3.0712175896954768,
+    "sd": 79.68878320300743,
+    "clusters": 132,
+    "t": -1.5109141417259278,
+    "needed": 181072,
+    "detectable": 7.636505327978102,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "strategy": "breakout",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 1.5+ normal moves over 120 min, hold 360 min",
+     "mean": -1.29833505072476,
+     "t": -1.445545261994243,
+     "n": 16977
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 16977,
+     "f_pvalue": 0.30232156488402306,
+     "bps_per_sd": {
+      "size": -0.962,
+      "vol_level": 3.437,
+      "vol_ratio": 0.909,
+      "clock": -1.906,
+      "day_move": 0.31
+     },
+     "t": {
+      "size": -0.67,
+      "vol_level": 1.05,
+      "vol_ratio": 0.75,
+      "clock": -2.06,
+      "day_move": 0.28
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 2,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a rise of 1.5+ normal moves over 120 min, hold 360 min",
+   "win_rate": 0.4814762741652021,
+   "check": {
+    "n": 14225,
+    "mean": -2.3372335614055473,
+    "se": 0.8575074036027451,
+    "sd": 71.00278523773578,
+    "clusters": 133,
+    "t": -2.7256132735249365,
+    "needed": 16168,
+    "detectable": 2.1321706017717643,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 14225,
+    "mean": -4.631364284102771,
+    "se": 3.1269275111960444,
+    "sd": 78.74092413091431,
+    "clusters": 133,
+    "t": -1.481123008934506,
+    "needed": 214980,
+    "detectable": 7.7750266472710505,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "strategy": "reversion",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.023143736550360255,
+     0.0005549551690426039,
+     0.0006971633786882039,
+     0.006548420187693535,
+     0.0034154478169444737,
+     -0.007924116080912206
+    ],
+    "t": [
+     -5.3505464862298435,
+     0.11791587648048028,
+     0.1740165115040724,
+     1.7912048451482705,
+     0.7268499126356851,
+     -2.274724050310102
+    ],
+    "p": 6.478488448797314e-08,
+    "shrink": 0.8725331509452794,
+    "bars": 831498
+   },
+   "sim": {
+    "n": 49039,
+    "mean": -2.9024158898619747,
+    "se": 0.36222787543911267,
+    "sd": 74.69535476773676,
+    "clusters": 1668,
+    "t": -8.012679549699222,
+    "needed": 9946,
+    "detectable": 0.9006705060605125,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 1.5+ normal moves over 180 min, hold 360 min",
+     "mean": -3.1556073743716264,
+     "t": -9.804743742377052,
+     "n": 49122
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 48717,
+     "f_pvalue": 0.29557262928659345,
+     "bps_per_sd": {
+      "size": -0.138,
+      "vol_level": 1.305,
+      "vol_ratio": 0.377,
+      "clock": -0.379,
+      "day_move": -0.378
+     },
+     "t": {
+      "size": -0.28,
+      "vol_level": 2.04,
+      "vol_ratio": 0.82,
+      "clock": -1.07,
+      "day_move": -0.84
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 3,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a fall of 1.5+ normal moves over 180 min, hold 360 min",
+   "win_rate": 0.47975005785697755,
+   "check": {
+    "n": 12963,
+    "mean": -2.406157554128682,
+    "se": 1.2335383632548906,
+    "sd": 77.74959091473521,
+    "clusters": 133,
+    "t": -1.9506142863523481,
+    "needed": 30488,
+    "detectable": 3.0671621297256837,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 12963,
+    "mean": -2.406157554128682,
+    "se": 1.2335383632548906,
+    "sd": 77.74959091473521,
+    "clusters": 133,
+    "t": -1.9506142863523481,
+    "needed": 30488,
+    "detectable": 3.0671621297256837,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "strategy": "reversion",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a fall of 1.5+ normal moves over 120 min, hold 360 min",
+     "mean": -2.5988946351839743,
+     "t": -2.3754256573453763,
+     "n": 16890
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 16890,
+     "f_pvalue": 0.38906499751408047,
+     "bps_per_sd": {
+      "size": -0.102,
+      "vol_level": 0.771,
+      "vol_ratio": 0.189,
+      "clock": 0.992,
+      "day_move": 1.309
+     },
+     "t": {
+      "size": -0.09,
+      "vol_level": 0.4,
+      "vol_ratio": 0.18,
+      "clock": 1.11,
+      "day_move": 1.3
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "reversion",
+    "lookback": 2,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a fall of 1.5+ normal moves over 120 min, hold 360 min",
+   "win_rate": 0.48067386726445216,
+   "check": {
+    "n": 14721,
+    "mean": -3.485542357962164,
+    "se": 1.1549409127931178,
+    "sd": 75.6521867376779,
+    "clusters": 133,
+    "t": -3.0179399823430813,
+    "needed": 30351,
+    "detectable": 2.871731545051175,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 14721,
+    "mean": -3.485542357962164,
+    "se": 1.1549409127931178,
+    "sd": 75.6521867376779,
+    "clusters": 133,
+    "t": -3.0179399823430813,
+    "needed": 30351,
+    "detectable": 2.871731545051175,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "strategy": "breakout",
+   "source": "simulated",
+   "pattern": {
+    "coef": [
+     -0.023143736550360255,
+     0.0005549551690426039,
+     0.0006971633786882039,
+     0.006548420187693535,
+     0.0034154478169444737,
+     -0.007924116080912206
+    ],
+    "t": [
+     -5.3505464862298435,
+     0.11791587648048028,
+     0.1740165115040724,
+     1.7912048451482705,
+     0.7268499126356851,
+     -2.274724050310102
+    ],
+    "p": 6.478488448797314e-08,
+    "shrink": 0.8725331509452794,
+    "bars": 831498
+   },
+   "sim": {
+    "n": 48370,
+    "mean": -5.205654709168869,
+    "se": 0.3342968335325615,
+    "sd": 73.59893068046506,
+    "clusters": 1668,
+    "t": -15.571953386934558,
+    "needed": 8373,
+    "detectable": 0.8312206725316199,
+    "verdict": "ruled out"
+   },
+   "enough": true,
+   "approved": false,
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+     "mean": -4.470571762246343,
+     "t": -13.452394360128611,
+     "n": 48001
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 48321,
+     "f_pvalue": 0.02721559114995383,
+     "bps_per_sd": {
+      "size": 0.916,
+      "vol_level": -1.85,
+      "vol_ratio": -1.148,
+      "clock": 0.255,
+      "day_move": -0.716
+     },
+     "t": {
+      "size": 1.79,
+      "vol_level": -2.36,
+      "vol_ratio": -2.43,
+      "clock": 0.72,
+      "day_move": -1.46
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 3,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+   "win_rate": 0.464296875,
+   "check": {
+    "n": 12800,
+    "mean": -4.087549013120491,
+    "se": 1.0157447677329574,
+    "sd": 74.9536370830115,
+    "clusters": 133,
+    "t": -4.024189090575872,
+    "needed": 20413,
+    "detectable": 2.5256238296771802,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 12800,
+    "mean": -4.087549013120491,
+    "se": 1.0157447677329574,
+    "sd": 74.9536370830115,
+    "clusters": 133,
+    "t": -4.024189090575872,
+    "needed": 20413,
+    "detectable": 2.5256238296771802,
+    "verdict": "ruled out"
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "strategy": "breakout",
+   "source": "history",
+   "log": [
+    {
+     "step": "tune",
+     "rule": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+     "mean": -4.162156202313707,
+     "t": -3.7977240606463893,
+     "n": 15115
+    },
+    {
+     "step": "stop",
+     "why": "residuals show nothing more to use",
+     "n": 15115,
+     "f_pvalue": 0.3110705027264989,
+     "bps_per_sd": {
+      "size": -1.037,
+      "vol_level": -2.07,
+      "vol_ratio": 0.172,
+      "clock": -0.474,
+      "day_move": 1.271
+     },
+     "t": {
+      "size": -1.04,
+      "vol_level": -1.34,
+      "vol_ratio": 0.17,
+      "clock": -0.48,
+      "day_move": 1.07
+     }
+    }
+   ],
+   "rule": {
+    "strategy": "breakout",
+    "lookback": 3,
+    "entry": 1.5,
+    "hold": 6,
+    "gates": []
+   },
+   "text": "buy after a rise of 1.5+ normal moves over 180 min, hold 360 min",
+   "win_rate": 0.464296875,
+   "check": {
+    "n": 12800,
+    "mean": -4.087549013120491,
+    "se": 1.0157447677329574,
+    "sd": 74.9536370830115,
+    "clusters": 133,
+    "t": -4.024189090575872,
+    "needed": 20413,
+    "detectable": 2.5256238296771802,
+    "verdict": "ruled out"
+   },
+   "check_net": {
+    "n": 12800,
+    "mean": -4.087549013120491,
+    "se": 1.0157447677329574,
+    "sd": 74.9536370830115,
+    "clusters": 133,
+    "t": -4.024189090575872,
+    "needed": 20413,
+    "detectable": 2.5256238296771802,
+    "verdict": "ruled out"
+   }
+  }
+ ],
+ "forecasts": [
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "hold": 5,
+   "f_pvalue": 1.0853703236898417e-07,
+   "cost": 2.0,
+   "positive": {
+    "n": 194634,
+    "gross": 0.2625476839986412,
+    "t": 3.421921820972605
+   },
+   "beats_cost": {
+    "n": 990,
+    "gross": 0.24290604337243143,
+    "t": 0.09335563010239492
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "hold": 30,
+   "f_pvalue": 0.0048106273918322,
+   "cost": 2.0,
+   "positive": {
+    "n": 249299,
+    "gross": 0.22685523873892202,
+    "t": 0.7824288289038431
+   },
+   "beats_cost": {
+    "n": 9812,
+    "gross": -3.3561133425736602,
+    "t": -1.748380407591202
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "raw",
+   "hold": 120,
+   "f_pvalue": 0.00025432125940459053,
+   "cost": 2.0,
+   "positive": {
+    "n": 268874,
+    "gross": 1.0789206456955185,
+    "t": 1.475502718709699
+   },
+   "beats_cost": {
+    "n": 79314,
+    "gross": 3.3881703107699948,
+    "t": 0.8977014075296434
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "hold": 5,
+   "f_pvalue": 3.3103969944255244e-06,
+   "cost": 4.0,
+   "positive": {
+    "n": 197530,
+    "gross": 0.2221415935180088,
+    "t": 2.2410540948767887
+   },
+   "beats_cost": {
+    "n": 78,
+    "gross": -7.970187480130344,
+    "t": -0.8942261266316528
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "hold": 30,
+   "f_pvalue": 3.0902581496414734e-08,
+   "cost": 4.0,
+   "positive": {
+    "n": 243969,
+    "gross": 0.3175226221001291,
+    "t": 0.8951955366129819
+   },
+   "beats_cost": {
+    "n": 924,
+    "gross": -10.087948819932459,
+    "t": -2.7249659257528656
+   }
+  },
+  {
+   "scale": "5-minute",
+   "variant": "relative",
+   "hold": 120,
+   "f_pvalue": 0.0005599918384981206,
+   "cost": 4.0,
+   "positive": {
+    "n": 267989,
+    "gross": 1.3752895654150614,
+    "t": 1.6633396994221283
+   },
+   "beats_cost": {
+    "n": 20127,
+    "gross": 3.037206916271966,
+    "t": 0.4171152299683469
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "hold": 60,
+   "f_pvalue": 0.06474460447826125,
+   "cost": 2.0,
+   "positive": {
+    "n": 174316,
+    "gross": -0.15674808806959967,
+    "t": -1.1508552222282376
+   },
+   "beats_cost": {
+    "n": 4681,
+    "gross": -0.687072251914232,
+    "t": -0.36027396224804886
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "hold": 180,
+   "f_pvalue": 0.28299635533594814,
+   "cost": 2.0,
+   "positive": {
+    "n": 186173,
+    "gross": -0.056903450630182734,
+    "t": -0.3875023798876364
+   },
+   "beats_cost": {
+    "n": 4593,
+    "gross": -1.6087414627512713,
+    "t": -0.5230401441324758
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "raw",
+   "hold": 360,
+   "f_pvalue": 0.08397213330032317,
+   "cost": 2.0,
+   "positive": {
+    "n": 184822,
+    "gross": 0.05573933027636193,
+    "t": 0.3624558416610992
+   },
+   "beats_cost": {
+    "n": 28912,
+    "gross": -0.24105127691635772,
+    "t": -0.3165991856964342
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "hold": 60,
+   "f_pvalue": 0.0007440882680713542,
+   "cost": 4.0,
+   "positive": {
+    "n": 175647,
+    "gross": -0.24445687881290978,
+    "t": -1.5707914752259338
+   },
+   "beats_cost": {
+    "n": 48,
+    "gross": 23.873997634137158,
+    "t": 1.7188055082102855
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "hold": 180,
+   "f_pvalue": 0.04500954906544565,
+   "cost": 4.0,
+   "positive": {
+    "n": 201534,
+    "gross": -0.35883133881094076,
+    "t": -2.467212881366526
+   },
+   "beats_cost": {
+    "n": 34,
+    "gross": 10.735239144783058,
+    "t": 0.49797225963016384
+   }
+  },
+  {
+   "scale": "hourly",
+   "variant": "relative",
+   "hold": 360,
+   "f_pvalue": 0.002830772060300141,
+   "cost": 4.0,
+   "positive": {
+    "n": 205932,
+    "gross": -0.2744971868245353,
+    "t": -1.4996495315246505
+   },
+   "beats_cost": {
+    "n": 165,
+    "gross": 4.063402907982276,
+    "t": 0.3527174461484219
+   }
+  }
+ ],
+ "picks": {}
+}

@@ -14,6 +14,8 @@ Conventions:
 - Volatility is trading-hours only (overnight gaps dropped).
 - All regressions go through regression.fit_ols (reduced QR).
 - Null paths and refinement paths come from simulation.HistoryModel (history-shaped GBM).
+- improve_cli.py keeps the last 30% of days as an exam that can be taken once. Do not look at
+  those days for any other reason, and count every version tried.
 - Trading is pretend money only (paper_trade.py). Never add a broker connection or real orders.
 - Mark placeholder choices with "GUESS" in comments.
 - Run tests with `python -m pytest -q` (needs requirements.txt installed).
