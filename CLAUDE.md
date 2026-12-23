@@ -25,6 +25,8 @@ Conventions:
   counting all of them as tries when its result is tested (Attempts._count).
 - Group tests (verdict.Group) must allow for stocks moving together: cluster with
   verdict.periods, and simulate with verdict.common_part. A final test uses up every stock in it.
+- Trades are graded with the S&P 500's moves taken out (verdict.Hedge). Whether to do so must never
+  depend on the strategy's results, and simulated trades must get exactly the same treatment.
 - luck_paths returns 2 * n_paths paths: the second half mirrors the first (no-signal paths only).
 - app.py locks the last 30% of days (verdict.lock_bar). Practice must never receive those prices,
   only the final test may say "works", and it is taken once per stock and price history. Do not run

@@ -63,7 +63,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 244 tests, ~40 s
+python -m pytest -q                                   # 250 tests, ~40 s
 
 python app.py                                         # test your own strategy in the browser
 
@@ -322,7 +322,7 @@ says which of three things happened: the changes held up, they only give more tr
 worth recommending. It also says how long your rules would need to make enough trades, and offers a
 bar size with a longer history when the rules mean the same there. If you test the result, every
 variation searched counts as a try. On 200 simulated histories with nothing to find it called its
-changes better 14 times (7%), and none of those then passed as "promising" or "works".
+changes better 13 times (6.5%), and none of those then passed as "promising" or "works".
 
 **Many stocks at once.** Enter several symbols (up to 30), or use one of the two lists. This is the
 best cure for "not enough trades to tell". It answers a different question: whether the rules work
@@ -331,24 +331,42 @@ in general, not on one stock.
 - Stocks move together, so 20 stocks are not 20 times the evidence. Trades that are open at the
   same time share a cluster, as long as the average trade lasts. The simulated markets share a
   common part (beta from a QR regression) that turns wild for all stocks at once, as in a crash.
-  On 3,000 markets made from 12 real stocks' days with random signs, 0.4% to 5.8% of no-edge
-  results passed the 5% mark, depending on the rule. Clustering by single days gave up to 11%.
+  On 3,000 markets made from 12 real stocks' days with random signs, 0.1% to 2.1% of no-edge
+  results passed the 5% mark, depending on the rule.
 - Stocks with under 70% of the longest history are left out, and the page says so.
 - A final test uses up the final test of every stock in the group, and the days must be new for all
   of them. A group test counts as a try for each of its stocks.
 - The list of large companies holds today's winners, which flatters holding them. Profit is measured
   beyond each stock's own drift, which removes most of that. The sector funds do not have this problem.
 
+**Taking out the market.** Much of a trade's result is the whole market moving. With S&P 500 prices,
+each trade is graded after subtracting beta (a QR regression) times what the S&P 500 did beyond its
+own drift over the same bars. The S&P 500 is simulated along with the stock and taken out there too.
+- On 12 real stocks' daily prices, a single stock then needed about half as many trades. False
+  alarms were 0.9% to 3.8% on 1,200 histories with random signs, against a 5% goal.
+- The money made is not changed, and a strategy that times the whole market earns no credit.
+- It is left out when the S&P 500 explains over 95% of the stock's moves, as for SPY itself, and for
+  practice stocks. That choice never looks at the strategy's results.
+- What counts as a worthwhile profit is still set by the full swings, so the goal does not move.
+
+**Largest likely edge.** When the verdict is not "works", it says how large an edge could still be
+hiding (95% confidence). "Can't tell, but probably under 0.4% a trade" is an answer too.
+
+**Corrected on 2026-12-22.** The drift taken off each trade used average log returns, while profits
+are in percent. That flattered buying and punished shorting by about half the variance: +1.02% became
++0.53% per trade for one NVDA rule. The simulations had the same bias, which protected the verdicts,
+but older "beyond holding" figures for wild stocks or long trades were too high.
+
 **Against the S&P 500.** The page compares $10,000 in your strategy, in the stock and in the SPY fund
 over the same days, with the worst fall of each. Daily prices include dividends, shorter bars do not.
 Money waiting between trades earns nothing. The practice stocks have no such comparison.
 
 **Is the verdict honest?** On 480 simulated histories with nothing to find (4 strategies, 120
-each), it said "works" 11 times, 2.3%. On series with a planted pattern it finds the right rule
+each), it passed 2 of them, 0.4%. On series with a planted pattern it finds the right rule
 and rejects its opposite (`tests/test_verdict.py`). Those figures are for one test on a whole
 history. For the final test, 400 simulated 5-minute histories with nothing to find were each given
-the most promising of 8 practice rules, and it said "works" once. With a planted pattern it said
-"works" on 47 of 60 histories; most of the others were "not enough trades to tell".
+the most promising of 8 practice rules, and it never said "works". With a planted pattern it said
+"works" on 46 of 60 histories; most of the others were "not enough trades to tell".
 
 **Limits.** The locked days are 30% of what each bar size offers: about 18 days of 5-minute prices
 or 6 years of daily ones. So practice with short bars does see days that are locked for longer ones;

@@ -133,7 +133,7 @@ class Tester:
                 hint = result["suggestion"] or {}
                 result["improve"] = improve(stock.before(practice), strategy, cost,
                                             result["verdict"]["needed"], hint.get("change"),
-                                            result["luck"]["spread"])
+                                            result["luck"]["spread"], fund)
                 if ticker in DEMOS:
                     result["improve"]["longer"] = None  # they have no hourly or daily prices
                 result["final"] = {

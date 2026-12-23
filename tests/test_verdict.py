@@ -8,10 +8,10 @@ import pytest
 
 from analysis.demo_data import demo_prices
 from analysis.improve import grade_trades
-from analysis.verdict import (Score, Stock, load_stock, lock_bar, luck_paths, path_scores, stock_from_chart,
+from analysis.verdict import (Score, Stock, edge_text, largest_edge, make_hedge, load_stock, lock_bar, luck_paths, path_scores, stock_from_chart,
                               test_strategy as check, leaning_on_few, trade_profits, verdict)
 from simulation import BAR_MINUTES
-from trading.rules import TIMEFRAMES, RuleError, Trades, clean_strategy, run
+from trading.rules import TIMEFRAMES, Market, RuleError, Trades, clean_strategy, run
 
 TF = TIMEFRAMES["10m" if BAR_MINUTES == 10 else "5m"]
 STEP = {"n": TF.minutes, "unit": "minutes"}
@@ -227,3 +227,78 @@ def test_final_test_with_too_few_trades_hides_the_results():
     stock = load_stock("SIM-GBM", TF)
     with pytest.raises(RuleError, match="was not used"):
         check(stock, rare, n_paths=20, start=lock_bar(stock))
+
+
+# ---- the drift and the market's moves ------------------------------------------------
+def test_wild_prices_do_not_flatter_buying():
+    """With no edge, buying and shorting both earn zero beyond holding, however wild the stock."""
+    rng = np.random.default_rng(8)
+    n, T = 400, 1000
+    r = 0.0005 + 0.03 * rng.standard_normal((n, T))
+    close = 100 * np.cumprod(1 + r, axis=1)
+    fill = np.column_stack([close[:, :-1], close[:, -1]])
+    m = Market(close, fill, np.arange(T) == 0, np.zeros(T))
+    row, buy = (x.ravel() for x in np.meshgrid(np.arange(n), np.arange(10, 980, 20)))
+    tr = Trades(row, buy, buy + 10, np.zeros_like(row))
+    for side in ("buy", "short"):
+        x = trade_profits(m, tr, side, 0.0)[1]
+        assert abs(x.mean()) < 3 * x.std() / np.sqrt(len(x)) and abs(x.mean()) < 0.2
+
+
+def _with_market(own=0.004, seed=0, bounce=0.0, n=2000):
+    """(a daily stock that moves 1.3 times the market plus its own part, the market)."""
+    rng = np.random.default_rng(seed)
+    days, day = pd.bdate_range("2015-01-01", periods=n), TIMEFRAMES["1d"]
+    mkt, e = 0.01 * rng.standard_normal(n), own * rng.standard_normal(n)
+    r = 1.3 * mkt + e
+    for t in range(1, n):  # the stock's own part bounces after a fall
+        r[t] += bounce if r[t - 1] < -0.01 else 0.0
+    make = lambda name, x: Stock.from_series(name, day, *(lambda p: (p, p.shift(1).bfill()))(
+        pd.Series(100 * np.cumprod(1 + x), days)))
+    return make("S", r), make("SPY", mkt)
+
+
+FALL = {"side": "buy", "entry": [{"type": "change", "op": "falls", "pct": 1, "n": 1, "unit": "days"}],
+        "exit": {"hold": {"n": 1, "unit": "days"}}}
+
+
+def test_taking_out_the_market_sharpens_the_verdict():
+    stock, spy = _with_market(bounce=0.001)
+    plain, sharp = check(stock, FALL, n_paths=100), check(stock, FALL, n_paths=100, sp500=spy)
+    h = sharp["hedge"]
+    assert plain["hedge"] is None and h["beta"] == pytest.approx(1.3, abs=0.03)
+    assert h["sd_after"] < 0.5 * h["sd_before"] and sharp["trades"]["half"] < 0.5 * plain["trades"]["half"]
+    assert plain["verdict"]["label"] != "promising" and sharp["verdict"]["label"] == "promising"
+    assert sharp["trades"]["net"] == plain["trades"]["net"]  # the money made is not changed
+
+
+def test_the_market_is_left_in_when_the_stock_is_the_market():
+    stock, spy = _with_market()
+    assert make_hedge(spy, spy) is None and make_hedge(stock, None) is None
+    assert make_hedge(stock, spy) is not None
+
+
+def test_practice_uses_no_locked_market_prices():
+    stock, spy = _with_market()
+    cut = lock_bar(stock)
+    other = _other_prices(spy, np.arange(len(spy.close)) >= cut)
+    a, b = (check(stock.before(cut), FALL, n_paths=20, sp500=x) for x in (spy, other))
+    assert a == b and a["hedge"]
+
+
+def test_luck_rarely_passes_without_the_market():
+    labels = []
+    for seed in range(40):
+        stock, spy = _with_market(own=0.01, seed=seed, n=900)
+        labels.append(check(stock, FALL, n_paths=50, seed=seed, sp500=spy)["verdict"]["label"])
+    assert labels.count("promising") <= 5  # 5% expected at most; 6 of 40 has a 1% chance
+
+
+def test_largest_likely_edge():
+    s = Score(n=100, days=50, mean=0.1, se=0.1, sd=1.0)
+    assert largest_edge(s) == pytest.approx(0.1 + 0.1 * 1.6766, abs=1e-4)
+    assert largest_edge(Score(n=5, days=5, mean=0.1, se=0.1, sd=1.0)) is None
+    assert "smaller than 0.27%" in edge_text(0.268, False)
+    assert "no edge at all" in edge_text(-0.1, True) and "market" in edge_text(-0.1, True)
+    # Removing noise must not lower the bar for what is worth having.
+    assert verdict(0.1, s, 0.5, 0.02, sd=4.0)["worth"] == pytest.approx(0.6)

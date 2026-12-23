@@ -6,7 +6,7 @@ import pytest
 
 from analysis.better import improve, longer_history, variations
 from analysis.demo_data import demo_prices
-from analysis.verdict import Stock, growth, hold_fund, load_stock, lock_bar
+from analysis.verdict import Stock, growth, lock_bar, on_bars
 from simulation import BAR_MINUTES
 from trading.rules import TIMEFRAMES, clean_strategy
 
@@ -65,9 +65,10 @@ def test_holding_a_fund_uses_only_the_tested_days():
     days = pd.bdate_range("2020-01-01", periods=1000)
     p = pd.Series(np.linspace(100, 300, 1000), days)
     fund = Stock.from_series("FUND", day, p, p)
-    held = hold_fund(fund, days[100:604])
+    held = on_bars(fund, days[100:604]).close
+    held = 10_000 * held / held[0]
     assert held[0] == 10_000 and held[-1] == pytest.approx(10_000 * p.iloc[603] / p.iloc[100])
     g = growth(held, 504)
     assert g["yearly"] == pytest.approx(100 * ((held[-1] / 10_000) ** 0.5 - 1)) and g["drawdown"] == 0
-    assert hold_fund(fund, days[500:] + pd.DateOffset(years=5)) is None
+    assert on_bars(fund, days[500:] + pd.DateOffset(years=5)) is None
     assert growth(np.array([10_000, 5_000, 8_000.0]), 3) == {"end": 8000, "drawdown": 50, "yearly": None}

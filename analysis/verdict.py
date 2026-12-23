@@ -5,6 +5,9 @@
               have given over the same bars, so a rising stock is not mistaken for a good rule.
               The average and its uncertainty come from a QR regression with errors clustered
               by day, because trades on one day share the same news.
+              With S&P 500 prices, beta times the S&P 500's move during the trade is taken away
+              too (Hedge). That noise says nothing about the rules, and with less noise fewer
+              trades settle the matter. It also means timing the whole market earns no credit.
   3. compare  run the same rules on simulated GBM paths with this stock's volatility pattern,
               fat tails, overnight gaps and drift, but nothing to predict. How often does pure
               luck score as well?
@@ -232,8 +235,10 @@ class Common:
     paths: np.ndarray
 
 
-def common_part(group: Group, n_paths: int = N_PATHS, seed=0) -> Common:
-    r = np.mean([_day_returns(s) for s in group.members], axis=0)
+def common_part(group: Group | Stock, n_paths: int = N_PATHS, seed=0,
+                fund: Stock | None = None) -> Common:
+    """The S&P 500 `fund` on the group's calendar if there is one, else the stocks' average."""
+    r = _day_returns(fund) if fund else np.mean([_day_returns(s) for s in group.members], axis=0)
     return Common(r, _no_edge(group.members[0], r, n_paths, [seed, 3]))
 
 
@@ -277,7 +282,9 @@ def luck_paths(stock: Stock, n_paths: int = N_PATHS, seed=0, common: Common | No
 # ---- scoring trades ------------------------------------------------------------------
 def trade_profits(m: Market, tr: Trades, side: str, cost: float) -> tuple[np.ndarray, np.ndarray]:
     """(net, excess) in % per trade. net is after `cost` % per round trip. excess also takes
-    away what holding the stock for the same bars earns on average on that path."""
+    away what holding the stock for the same bars earns on average on that path. That average is
+    of percent returns, like the profits: the average log return is lower by half the variance,
+    which would flatter every buy and punish every short."""
     sign = 1.0 if side == "buy" else -1.0
     net = 100 * sign * (m.fill[tr.row, tr.sell] / m.fill[tr.row, tr.buy] - 1) - cost
     lc, lf = np.log(m.close), np.log(m.fill)
@@ -287,10 +294,56 @@ def trade_profits(m: Market, tr: Trades, side: str, cost: float) -> tuple[np.nda
     usual, usual_slip = np.zeros_like(r), np.zeros_like(lc)
     for k in (night, ~night):  # overnight and trading-hours drift differ
         if k.any():
-            usual[:, k] = r[:, k].mean(axis=1, keepdims=True)
-            usual_slip[:, :-1][:, k] = slip[:, :-1][:, k].mean(axis=1, keepdims=True)
+            usual[:, k] = np.log(np.exp(r[:, k]).mean(axis=1, keepdims=True))
+            usual_slip[:, :-1][:, k] = np.log(
+                np.exp(slip[:, :-1][:, k]).mean(axis=1, keepdims=True))
     drift = np.concatenate([np.zeros((len(lc), 1)), np.cumsum(usual, axis=1)], axis=1) + usual_slip
     return net, net - 100 * sign * np.expm1(drift[tr.row, tr.sell] - drift[tr.row, tr.buy])
+
+
+SAME = 0.95  # GUESS: a stock the S&P 500 explains this well is the market; nothing would be left
+
+
+@dataclass(frozen=True)
+class Hedge:
+    """Takes the market's moves out of trades. The choice to use it never looks at the trades'
+    results, or it would be a second chance to pass."""
+
+    fund: Stock         # the S&P 500 fund on the stock's own bars
+    beta: np.ndarray    # one per stock: a QR regression of its bar returns on the fund's
+
+    def rest(self, excess: np.ndarray, tr: Trades, side: str, beta, start: int = 0,
+             luck: Market | None = None) -> np.ndarray:
+        """Each trade's excess minus beta times what the fund did beyond its own drift over the
+        same bars. tr counts bars from `start`. With `luck`, the simulated fund is used."""
+        if luck is None:
+            one = Trades(np.zeros_like(tr.row), tr.buy, tr.sell, tr.reason)
+            _, moved = trade_profits(self.fund.market().since(start), one, side, 0.0)
+        else:
+            _, moved = trade_profits(luck.since(start), tr, side, 0.0)
+        return excess - beta * moved
+
+
+def on_bars(fund: Stock, index: pd.DatetimeIndex) -> Stock | None:
+    """The fund on exactly these bars, or None if it lacks too many of them."""
+    if index.isin(fund.index).mean() < 0.8 or fund.index[0] > index[0]:
+        return None
+    close = pd.Series(fund.close, fund.index).reindex(index, method="ffill")
+    open_ = pd.Series(fund.open, fund.index).reindex(index).fillna(close)
+    return Stock.from_series(fund.name, fund.tf, close, open_)
+
+
+def make_hedge(stock: Stock | Group, fund: Stock | None) -> Hedge | None:
+    fund = on_bars(fund, stock.index) if fund else None
+    if fund is None:
+        return None
+    ret = lambda s: s.close[1:] / s.close[:-1] - 1
+    x = ret(fund)
+    fits = [fit_ols(np.column_stack([np.ones(len(x)), x]), ret(s), names=("own", "beta"))
+            for s in stock.members]
+    if any(f.rsquared > SAME for f in fits):
+        return None
+    return Hedge(fund, np.array([float(f.beta[1]) for f in fits]))
 
 
 @dataclass(frozen=True)
@@ -324,8 +377,7 @@ def score(x: np.ndarray, day: np.ndarray) -> Score:
 def periods(stock: Stock | Group, tr: Trades, day_of: np.ndarray) -> tuple[np.ndarray, int]:
     """(cluster of each trade, its length in days). Trades in one cluster share their luck. One
     stock holds one trade at a time, so its clusters are days. In a group, trades opened days
-    apart are open together, so clusters are as long as the average trade: with single days, up
-    to 11% of no-edge strategies passed the 5% mark instead of about 5%."""
+    apart are open together, so clusters are as long as the average trade."""
     days = 1
     if len(stock.members) > 1 and len(tr.buy):
         days = max(1, int(np.ceil(np.mean(day_of[tr.sell] - day_of[tr.buy]))))
@@ -347,7 +399,8 @@ def path_scores(x: np.ndarray, row: np.ndarray, day: np.ndarray, n_paths: int) -
     return np.where((G >= 2) & (se > 0), t, np.nan)
 
 
-def verdict(net: float, sc: Score, p_sim: float, cost: float, tries: int = 1) -> dict:
+def verdict(net: float, sc: Score, p_sim: float, cost: float, tries: int = 1,
+            sd: float | None = None) -> dict:
     """works         at least MIN_TRADES trades on MIN_DAYS days, made money after costs, and
                      beat the stock's drift by more than luck explains, both by the t
                      statistic and against the simulated paths. "More than luck" is a 5% chance
@@ -356,9 +409,12 @@ def verdict(net: float, sc: Score, p_sim: float, cost: float, tries: int = 1) ->
                      hopeful end of the 95% range is smaller than a profit worth having. Or: it
                      reliably beats the drift yet still loses money
     can't tell       everything else
+
+    sd is the spread between trades with the market's moves still in them. It sets what profit is
+    worth having, so removing noise makes the test sharper instead of moving the goal.
     """
     alpha = ALPHA / max(tries, 1)
-    worth = max(cost, WORTH * sc.sd)
+    worth = max(cost, WORTH * (sd or sc.sd))
     p = max(sc.p_luck(), p_sim)
     out = {"p": p, "alpha": alpha, "tries": tries, "worth": worth, "needed": None}
     enough = sc.n >= MIN_TRADES and sc.days >= MIN_DAYS
@@ -539,12 +595,22 @@ def growth(value: np.ndarray, days: int) -> dict:
             "yearly": 100 * (float(grew) ** (252 / days) - 1) if days >= 252 else None}
 
 
-def hold_fund(fund: Stock, index: pd.DatetimeIndex) -> np.ndarray | None:
-    """START_MONEY held in the fund over exactly these bars, or None if it lacks their prices."""
-    if index.isin(fund.index).mean() < 0.8:
+def largest_edge(sc: Score) -> float | None:
+    """With 95% confidence the true average profit per trade, after costs and beyond holding, is
+    below this. None with too few trades to say (GUESS: 10 trades on 8 days)."""
+    if sc.n < 10 or sc.days < 8 or not np.isfinite(sc.se):
         return None
-    p = pd.Series(fund.close, fund.index).reindex(index, method="ffill").to_numpy()
-    return START_MONEY * p / p[0] if np.isfinite(p).all() else None
+    return sc.mean + sc.bound(1 - ALPHA)
+
+
+def edge_text(edge: float | None, hedged: bool) -> str:
+    if edge is None:
+        return ""
+    beyond = "holding the stock" + (" and the market's moves" if hedged else "")
+    if edge <= 0:
+        return f" These rules probably have no edge at all beyond {beyond}."
+    return (f" If these rules have an edge beyond {beyond}, it is probably smaller than "
+            f"{_pct(edge)[1:]} per trade.")
 
 
 def _pct(x: float) -> str:
@@ -563,7 +629,7 @@ def leaning_on_few(net: np.ndarray) -> str:
 
 
 def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float,
-            final: bool = False, unit: str = "days") -> tuple[str, str]:
+            final: bool = False, unit: str = "days", hedged: bool = False) -> tuple[str, str]:
     """(headline, explanation) in plain English."""
     lucky = f"about {100 * v['p']:.0f}%" if v["p"] >= 0.01 else "under 1%"
     if sc.n == 0:
@@ -590,8 +656,9 @@ def explain(v: dict, name: str, sc: Score, net: float, gross: float, cost: float
         elif gross > 0 >= net:
             why = f"Before costs it made {_pct(gross)} a trade, and the {cost:g}% cost took all of it."
         elif net > 0:
-            why = ("Holding the stock for the same amount of time explains most or all of "
-                   "that, so the timing added little or nothing.")
+            also = " and the S&P 500's moves explain" if hedged else " explains"
+            why = (f"Holding the stock for the same amount of time{also} most or all of that, so "
+                   "the timing added little or nothing.")
         else:
             why = "That is too many trades for bad luck to be hiding a worthwhile profit."
         return "Doesn't work", f"{made} {why}"
@@ -617,18 +684,27 @@ def _thin(T: int, n: int = 500) -> np.ndarray:
 
 
 def _luck_scores(stock: Stock | Group, s: dict, cost: float, n_paths: int, seed: int, start: int,
-                 day_of: np.ndarray, period: int) -> np.ndarray:
+                 day_of: np.ndarray, period: int, hedge: Hedge | None) -> np.ndarray:
     """The t statistic luck gives on each simulated history. For a group, path i of every stock
     belongs to one simulated market, and their trades are scored together."""
-    common = common_part(stock, n_paths, seed) if len(stock.members) > 1 else None
+    common = fund = None
+    if hedge:  # the S&P 500 and the stocks belong to the same simulated market
+        common = common_part(stock, n_paths, seed, hedge.fund)
+        fund = luck_paths(hedge.fund, n_paths, seed, common)
+    elif len(stock.members) > 1:
+        common = common_part(stock, n_paths, seed)
 
-    def one(member: Stock):
+    def one(i: int):
+        member = stock.members[i]
         luck = luck_paths(member, n_paths, seed, common)
         tl = run(s, luck, stock.tf, start)
-        _, x = trade_profits(luck.since(start), _shift(tl, start), s["side"], cost)
+        moved = _shift(tl, start)
+        _, x = trade_profits(luck.since(start), moved, s["side"], cost)
+        if hedge:
+            x = hedge.rest(x, moved, s["side"], hedge.beta[i], start, fund)
         return x, tl.row, day_of[tl.buy] // period
     with ThreadPoolExecutor(min(4, len(stock.members))) as pool:
-        x, row, day = (np.concatenate(z) for z in zip(*pool.map(one, stock.members)))
+        x, row, day = (np.concatenate(z) for z in zip(*pool.map(one, range(len(stock.members)))))
     t = path_scores(x, row, day, 2 * n_paths)
     return t[np.isfinite(t)]
 
@@ -655,7 +731,8 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
 
     For a Group all trades count together, and the money is split equally between the stocks.
 
-    `sp500` is an S&P 500 fund's prices, to compare with. Only the days being tested are used."""
+    `sp500` is an S&P 500 fund's prices, to compare with and to take the market's moves out of
+    the trades. Practice uses them only on practice days."""
     final, start = start is not None, start or 0
     tf = stock.tf
     s = clean_strategy(strategy, tf)
@@ -666,7 +743,10 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
     day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.index))
     day, period = periods(stock, tr, day_of)
     unit = "days" if period == 1 else f"separate {period}-day periods"
-    sc = score(excess, day)
+    raw, hedge = excess, make_hedge(stock, sp500)
+    if hedge:
+        excess = hedge.rest(raw, tp, s["side"], hedge.beta[tr.row], start)
+    sc, sd = score(excess, day), score(raw, day).sd
     if final and (sc.n < MIN_TRADES or sc.days < MIN_DAYS):
         raise RuleError(
             f"On the locked days these rules make only {sc.n} trades on {sc.days} {unit}. A "
@@ -675,7 +755,7 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
 
     p_sim, t_luck, t_real, spread, many = 1.0, np.array([]), sc.t, 1.0, len(stock.members) > 1
     if sc.days >= 2:
-        t_luck = _luck_scores(stock, s, cost, n_paths, seed, start, day_of, period)
+        t_luck = _luck_scores(stock, s, cost, n_paths, seed, start, day_of, period, hedge)
         beat = int(np.sum(t_luck >= sc.t))
         # With no simulated path as good, the t statistic says how small the chance is.
         p_sim = beat / len(t_luck) if beat else (0.0 if len(t_luck) >= 100 else 1.0)
@@ -685,12 +765,15 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
             spread = max(1.0, float(np.std(t_luck)))
             sc = replace(sc, se=sc.se * spread)
     avg = float(net.mean()) if sc.n else 0.0
-    v = verdict(avg, sc, p_sim, cost, tries)
-    title, why = explain(v, stock.name, sc, avg, avg + cost, cost, final, unit)
+    v = verdict(avg, sc, p_sim, cost, tries, sd)
+    edge = largest_edge(sc)
+    title, why = explain(v, stock.name, sc, avg, avg + cost, cost, final, unit, hedge is not None)
     if v["label"] == "works":
         if not final:
             v["label"] = "promising"
         why += leaning_on_few(net)
+    if v["label"] in ("fails", "unsure") and sc.n:
+        why += edge_text(edge, hedge is not None)
     if many:
         why = re.sub(r"\bthe stock\b", "the stocks", why.replace("the stock's", "the stocks'"))
 
@@ -704,7 +787,8 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
     recent = np.argsort(tp.sell, kind="stable")[::-1][:100]
     half = sc.bound(0.975)
     n_days = int(day_of[-1] - day_of[start] + 1)
-    fund = hold_fund(sp500, index) if sp500 else None
+    fund = on_bars(sp500, index) if sp500 else None
+    fund = START_MONEY * fund.close / fund.close[0] if fund else None
     return {
         "stage": "final" if final else "practice", "seen_to": str(index[-1])[:10],
         "stock": stock.name, "stocks": [x.name for x in stock.members], "timeframe": tf.key, "strategy": s, "text": describe(s),
@@ -712,7 +796,8 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
         "days": n_days, "bars": len(eq),
         "verdict": {**v, "title": title if sc.n else "No trades", "text": why},
         "trades": {"n": sc.n, "days": sc.days, "period": period, "net": avg, "gross": avg + cost if sc.n else 0.0,
-                   "excess": sc.mean, "half": half if np.isfinite(half) else None,
+                   "excess": sc.mean, "edge": edge, "beyond_holding": float(raw.mean()) if sc.n else 0.0,
+                   "half": half if np.isfinite(half) else None,
                    "win_rate": float(np.mean(net > 0)) if sc.n else None,
                    "t": sc.t if np.isfinite(sc.t) else None,
                    "held": float(np.sum(tp.sell - tp.buy) / part.close.size),
@@ -720,7 +805,9 @@ def test_strategy(stock: Stock | Group, strategy: dict, cost: float = 0.02, trie
                    "worst": float(net.min()) if sc.n else None},
         "money": {"strategy": growth(eq, n_days), "hold": growth(hold, n_days),
                   "sp500": None if fund is None else growth(fund, n_days)},
-        "by_stock": _by_stock(stock, tr, net, excess, eqs, holds) if many else None,
+        "hedge": None if hedge is None or sc.n < 2 else {
+            "beta": float(hedge.beta.mean()), "sd_before": sd, "sd_after": sc.sd},
+        "by_stock": _by_stock(stock, tr, net, raw, eqs, holds) if many else None,
         "luck": {"n": len(t_luck), "p": p_sim, "spread": spread,
                  "t": t_real if np.isfinite(t_real) else None, "edges": bins.tolist(),
                  "counts": np.histogram(np.clip(t_luck, -4, 4), bins)[0].tolist()},
