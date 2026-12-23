@@ -23,6 +23,10 @@ All versions then face real prices in two steps: a check period, and an exam per
 looked at once, for the best rule only, and only if that rule made money beyond luck in the
 check period. Otherwise the exam days stay unused, for a better idea to be tested on.
 
+With volume, step 1 also learns whether a move carries on or reverses depending on how heavy
+the trading behind it was, the simulated paths carry volume too, step 2 also tries trading only
+on heavy or only on light volume, and step 3 can filter on it.
+
 forecast_test() is a stronger attempt on the same split: a QR forecast from more inputs, which
 trades only when it predicts more than the cost.
 
@@ -40,7 +44,7 @@ from scipy import stats
 
 from regression import fit_ols
 from simulation import (BAR_MINUTES, BARS_PER_DAY, DT, HistoryModel, bar_slots, bars_for,
-                        fit_shape, signal_features, simulate_history)
+                        fit_shape, fit_volume, relative_volume, signal_features, simulate_history)
 from trading import Sessions, move_score
 from trading.strategies import entry_signal, hold_after, last_signal, trailing_std
 from trading.tune import param_grid
@@ -50,6 +54,8 @@ ALPHA, POWER = 0.05, 0.80
 ENTRIES = [1.0, 1.5, 2.0, 2.5, 3.5]
 MIN_RATE = 0.2  # GUESS: a rule must trade each stock at least once a week, or the real data
                 # could never supply enough trades to judge it
+# GUESS: what counts as heavy or light trading, as log(volume / usual at that time of day).
+VOLUME_STARTS = ((), (("volume", ">", 0.4),), (("volume", "<", 0.0),))
 CONDITIONS = ("size", "vol_level", "vol_ratio", "clock", "day_move")
 
 
@@ -92,7 +98,12 @@ class Rule:
         what = "fall" if self.strategy == "reversion" else "rise"
         t = (f"buy after a {what} of {self.entry:g}+ normal moves over {self.lookback * spec.minutes}"
              f" min, hold {self.hold * spec.minutes} min")
-        return t + "".join(f", only if {c} {op} {v:.3g}" for c, op, v in self.gates)
+        for c, op, v in self.gates:
+            if c == "volume":
+                t += f", only on {'over' if op == '>' else 'under'} {np.exp(v):.2g}x usual volume"
+            else:
+                t += f", only if {c} {op} {v:.3g}"
+        return t
 
 
 @dataclass(frozen=True)
@@ -170,6 +181,7 @@ class Panel:
     new_day: np.ndarray
     group: np.ndarray      # (n, T) independent unit of each trade opened at bar t
     hedge: np.ndarray | None = None  # (n, T) log market fill price times each stock's beta
+    volume: np.ndarray | None = None  # (n, T) relative volume
     only: np.ndarray | None = None   # (T,) if given, only trades opened on these bars count
 
     def sessions(self, spec: Spec) -> Sessions:
@@ -178,6 +190,16 @@ class Panel:
         k = np.cumsum(self.new_day) - 1
         end = np.append(first[1:], T)[k]
         return Sessions(first[k], np.arange(T) >= end - spec.flat_bars)
+
+
+def trailing_mean(x: np.ndarray, w: int) -> np.ndarray:
+    """Mean of the last w values ending at each bar; NaN where any is missing."""
+    bad = ~np.isfinite(x)
+    c = np.cumsum(np.pad(np.where(bad, 0.0, x), ((0, 0), (1, 0))), axis=1)
+    b = np.cumsum(np.pad(bad, ((0, 0), (1, 0))), axis=1)
+    out = np.full(x.shape, np.nan)
+    out[:, w - 1:] = np.where(b[:, w:] == b[:, :-w], (c[:, w:] - c[:, :-w]) / w, np.nan)
+    return out
 
 
 def conditions(p: Panel, lookback: int, spec: Spec, score=None) -> dict[str, np.ndarray]:
@@ -190,9 +212,12 @@ def conditions(p: Panel, lookback: int, spec: Spec, score=None) -> dict[str, np.
     day[:, spec.day_bars:] = lp[:, spec.day_bars:] - lp[:, :-spec.day_bars]
     score = move_score(p.price, lookback, spec.vol_bars) if score is None else score
     with np.errstate(divide="ignore", invalid="ignore"):
-        return {"size": np.abs(score), "vol_level": 1e4 * long_, "vol_ratio": short / long_,
+        out = {"size": np.abs(score), "vol_level": 1e4 * long_, "vol_ratio": short / long_,
                 "clock": np.broadcast_to(p.slots / spec.day_bars, lp.shape),
                 "day_move": day / (long_ * np.sqrt(spec.day_bars))}
+    if p.volume is not None:
+        out["volume"] = trailing_mean(p.volume, lookback)
+    return out
 
 
 def find_trades(p: Panel, rule: Rule, spec: Spec, cost: float, score=None, conds=None,
@@ -220,7 +245,8 @@ def find_trades(p: Panel, rule: Rule, spec: Spec, cost: float, score=None, conds
     if p.hedge is not None:
         out["excess"] = out["net"] - 1e4 * np.expm1(p.hedge[row, sell] - p.hedge[row, buy])
     if with_conditions:
-        out["X"] = np.column_stack([conds[c][row, buy] for c in CONDITIONS])
+        out["names"] = tuple(conds)
+        out["X"] = np.column_stack([conds[c][row, buy] for c in conds])
     return out
 
 
@@ -240,11 +266,20 @@ class Pattern:
     n: int
 
 
-def learn(price: np.ndarray, slots, new_day, spec: Spec) -> Pattern:
-    """Estimate the pooled pattern and one HistoryModel per stock from real prices."""
+def learn(price: np.ndarray, slots, new_day, spec: Spec, volume=None) -> Pattern:
+    """Estimate the pooled pattern and one HistoryModel per stock from real prices, and from
+    relative volume if given."""
     day = np.cumsum(new_day)
     shapes = [fit_shape(p, slots, new_day, spec.dt, spec.day_bars, spec.smooth) for p in price]
     X = [signal_features(s.y, spec.windows, big=True) for s in shapes]
+    vols = [None] * len(shapes)
+    if volume is not None:
+        vols = [fit_volume(v, s.y, s.kept) for v, s in zip(volume, shapes)]
+        heavy = [trailing_mean(volume, w) for w in spec.windows]
+        # volume over the same bars as each past move, up to the bar before the one predicted
+        X = [np.column_stack([x] + [x[:, j] * heavy[j][i][s.kept - 1]
+                                    for j in range(len(spec.windows))])
+             for i, (x, s) in enumerate(zip(X, shapes))]
     keep = [np.isfinite(x).all(axis=1) for x in X]
     XX = np.vstack([x[k] for x, k in zip(X, keep)])
     yy = np.concatenate([s.y[k] for s, k in zip(shapes, keep)])
@@ -255,10 +290,10 @@ def learn(price: np.ndarray, slots, new_day, spec: Spec) -> Pattern:
     shrink = max(0.0, 1.0 - 1.0 / F) if F > 0 else 0.0
     t = b[1:] / np.sqrt(np.diag(V)[1:])
     models = []
-    for s, x, k in zip(shapes, X, keep):
+    for s, x, k, v in zip(shapes, X, keep, vols):
         e = s.y[k] - x[k] @ b[1:]
         models.append(HistoryModel(s.mu, s.sigma, s.season, s.a, s.b, (e - e.mean()) / e.std(),
-                                   shrink * b[1:], b[1:], t, pv, shrink, spec.windows))
+                                   shrink * b[1:], b[1:], t, pv, shrink, spec.windows, v))
     return Pattern(models, b[1:], t, pv, shrink, len(yy))
 
 
@@ -266,11 +301,13 @@ def simulate(models, spec: Spec, seed, n_paths: int = 1600) -> Panel:
     each = max(1, round(n_paths / len(models)))
     slot = np.tile(np.arange(spec.day_bars), spec.sim_days)
     new_day = slot == 0
-    P = np.vstack([simulate_history(m, 100.0, slot, new_day, each, seed=[*seed, i],
-                                    signal=True, mu=0.0, dt=spec.dt)
-                   for i, m in enumerate(models)])
+    has_volume = models[0].volume is not None
+    runs = [simulate_history(m, 100.0, slot, new_day, each, seed=[*seed, i], signal=True, mu=0.0,
+                             dt=spec.dt, with_volume=has_volume) for i, m in enumerate(models)]
+    P = np.vstack([r[0] for r in runs] if has_volume else runs)
+    V = np.vstack([r[1] for r in runs]) if has_volume else None
     group = np.broadcast_to(np.arange(len(P))[:, None], P.shape)
-    return Panel(P, np.log(P), slot, new_day, group)
+    return Panel(P, np.log(P), slot, new_day, group, volume=V)
 
 
 # ---- the loop ----------------------------------------------------------------------
@@ -285,9 +322,11 @@ def tune_rule(p: Panel, strategy: str, spec: Spec, cost: float) -> tuple[Rule, G
     best = None
     for lb in sorted({g["lookback"] for g in spec.grid}):
         score = move_score(p.price, lb, spec.vol_bars)
-        for g in (g for g in spec.grid if g["lookback"] == lb):
-            rule = Rule(strategy, **g)
-            tr = find_trades(p, rule, spec, cost, score)
+        conds = None if p.volume is None else {"volume": trailing_mean(p.volume, lb)}
+        starts = ((),) if p.volume is None else VOLUME_STARTS
+        for g, gates in ((g, s) for g in spec.grid if g["lookback"] == lb for s in starts):
+            rule = Rule(strategy, **g, gates=gates)
+            tr = find_trades(p, rule, spec, cost, score, conds)
             gr = grade_trades(profit(tr), tr["group"])
             if gr.n >= floor and (best is None or gr.t > best[1].t):
                 best = (rule, gr)
@@ -300,6 +339,7 @@ def propose_gate(tr: dict, floor: float = 100) -> tuple[tuple[str, str, float] |
     """Regress trade profits on entry conditions; return the best single filter it suggests
     that still leaves `floor` trades."""
     X, y, g = tr["X"], profit(tr), tr["group"]
+    every = tr.get("names", CONDITIONS)
     ok = np.isfinite(X).all(axis=1)
     X, y, g = X[ok], y[ok], g[ok]
     if len(y) < 200:
@@ -308,7 +348,7 @@ def propose_gate(tr: dict, floor: float = 100) -> tuple[tuple[str, str, float] |
     use = X.std(axis=0) > 1e-9
     b, V = cluster_ols(np.column_stack([np.ones(len(y)), Z[:, use]]), y, g)
     F, p = wald(b[1:], V[1:, 1:], len(np.unique(g)))
-    names = [c for c, u in zip(CONDITIONS, use) if u]
+    names = [c for c, u in zip(every, use) if u]
     t = b[1:] / np.sqrt(np.diag(V)[1:])
     info = {"n": int(len(y)), "f_pvalue": p, "bps_per_sd": dict(zip(names, b[1:].round(3).tolist())),
             "t": dict(zip(names, t.round(2).tolist()))}
@@ -318,7 +358,7 @@ def propose_gate(tr: dict, floor: float = 100) -> tuple[tuple[str, str, float] |
     for c, tc in zip(names, t):
         if abs(tc) < 1.96:
             continue
-        x = X[:, CONDITIONS.index(c)]
+        x = X[:, every.index(c)]
         for q in (0.25, 0.5, 0.75):
             v = float(np.quantile(x, q))
             keep = x > v if tc > 0 else x < v
@@ -394,6 +434,12 @@ def refine_rule(models, strategy: str, spec: Spec, cost: float, seed: int = 0,
 
 
 # ---- real prices --------------------------------------------------------------------
+def aligned_volume(volumes: dict[str, pd.Series], C: pd.DataFrame, slots) -> np.ndarray:
+    """(stocks, bars) relative volume on the calendar aligned() settled on."""
+    V = pd.DataFrame(volumes).reindex(index=C.index, columns=C.columns)
+    return np.array([relative_volume(V[c], slots) for c in V])
+
+
 def aligned(closes: dict[str, pd.Series], opens: dict[str, pd.Series], spec: Spec):
     """Closes and next-bar fill prices on one calendar. Bars missing for over 10% of the
     stocks are dropped; single gaps are filled with the previous price."""
@@ -434,7 +480,7 @@ def window(p: Panel, start: int, stop: int, rows=slice(None)) -> Panel:
     """Bars [start, stop) of some paths; start and stop must be day boundaries."""
     cut = lambda x: None if x is None else x[rows][:, start:stop]
     return Panel(cut(p.price), cut(p.fill), p.slots[start:stop], p.new_day[start:stop],
-                 cut(p.group), cut(p.hedge))
+                 cut(p.group), cut(p.hedge), cut(p.volume))
 
 
 def period(p: Panel, start: int, stop: int, rows=slice(None)) -> Panel:
@@ -455,7 +501,8 @@ def real_grade(p: Panel, rule: Rule, spec: Spec, cost: float) -> dict:
 def forecast_inputs(p: Panel, market: np.ndarray, spec: Spec) -> tuple[np.ndarray, np.ndarray]:
     """(features, volatility). Everything known at each bar that might predict the next moves:
     the stock's own recent moves (and again if big), the market's, the move at this time of day
-    yesterday and over five days, and for 5-minute bars the day so far. All in volatility units."""
+    yesterday and over five days, for 5-minute bars the day so far, and if the panel has it,
+    volume and each own move times its volume. All in volatility units."""
     lp, D = np.log(p.price), spec.day_bars
     r = np.diff(lp, axis=1, prepend=lp[:, :1])
     sd = np.pad(trailing_std(r[:, 1:], spec.vol_bars), ((0, 0), (1, 0)), constant_values=np.nan)
@@ -475,6 +522,9 @@ def forecast_inputs(p: Panel, market: np.ndarray, spec: Spec) -> tuple[np.ndarra
     X = own + [np.where(np.abs(x) > 2, x, 0 * x) for x in own]
     X += [move(np.cumsum(market), k) for k in spec.windows]
     X += [same_time[0], np.mean(same_time, axis=0)]
+    if p.volume is not None:
+        heavy = [trailing_mean(p.volume, k) for k in spec.windows]
+        X += [heavy[-1]] + [x * v for x, v in zip(own, heavy)]
     if D > 20:
         so_far = (lp - lp[:, p.sessions(spec).start]) / (sd * np.sqrt(D))
         X += [so_far, so_far * (p.slots >= 0.75 * D), own[0] * (p.slots < 0.2 * D)]

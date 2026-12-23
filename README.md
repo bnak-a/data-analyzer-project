@@ -30,7 +30,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 156 tests, ~30 s
+python -m pytest -q                                   # 159 tests, ~40 s
 
 python dashboard_cli.py --demo                        # synthetic SIM-* series, no internet
 python dashboard_cli.py --ticker AAPL NVDA SPY TSLA   # last ~60 days from Yahoo Finance
@@ -40,6 +40,7 @@ python dashboard_cli.py --csv prices.csv:XYZ          # your own file (Datetime,
 python dashboard_cli.py --ticker AAPL --bar-minutes 10   # 10-minute bars, any tool
 
 python improve_cli.py                                 # refine the rules on ~400 stocks
+python improve_cli.py --volume                        # the same, with trading volume
 python paper_trade.py --ticker AAPL                   # pretend money on live prices
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
 python -m trading.tune_demo                           # tune on GBM paths, score on fresh ones
@@ -213,6 +214,10 @@ trades to judge them:
 It uses 5-minute bars (60 days exist) and hourly bars (3 years exist, so far more trades). Many
 stocks moving together on one day count as one event, so t statistics are clustered by day.
 
+With `--volume`, relative volume (volume against the same time of day over the last 10 days)
+joins in: the learned pattern can depend on it, the simulated paths carry it, rules can trade
+only on heavy or only on light volume, and the residual step and the forecast can use it.
+
 ## Trading pretend money on live prices
 
 ```bash
@@ -238,14 +243,26 @@ hourly bars.
 | 5-minute | 8 | 968 to 3,415 | -7.3 to +4.1 bp | 1 ruled out, 7 too few independent trades to tell |
 | Hourly | 8 | 12,420 to 21,762 | -4.1 to -2.2 bp | all 8 ruled out: no 2 bp edge |
 
+**With trading volume** (`--volume`, same check period), the 16 runs gave 7 rules not already in
+the table, 5 of which use volume:
+
+| Bars | New rules | Trades per version | Profit per trade | Result |
+|---|---|---|---|---|
+| 5-minute | 5 | 812 to 2,593 | -4.2 to +1.2 bp | too few independent trades to tell |
+| Hourly | 2 | 13,030 and 13,894 | -2.8 and -1.0 bp | both ruled out |
+
+Volume does carry information: 5-minute moves on light volume reverse more than those on heavy
+volume (t = 4.7 for a stock against the market). But it is again far below costs. The best
+volume forecast gained 0.42 bp before a 4 bp cost.
+
 - **No version made money beyond luck**, so none went to the exam. Those days are still unused
   and can give a fair test to a better idea.
 - On simulated paths (6,416 to 58,757 trades per version) no version beat its costs either.
 - **There is a real pattern, but it is smaller than the cost of trading it.** Over 5 minutes,
   stocks tend to reverse part of their last move (t = -6.6). Trading it earned about 2.4 bp
   before costs on simulated paths, against a 2 bp cost, and lost 2.6 bp after costs on real ones.
-- The residual step never found a filter to keep: nothing known at entry separated good trades
-  from bad ones.
+- The residual step never found a filter that held up on fresh data. It suggested one, once (the
+  day's trend), and that failed its confirmation.
 - A stronger version forecasts each move by QR from up to 14 inputs and trades only when the
   forecast exceeds the cost. For 5 minutes ahead it is right more often than chance (t = 3.4)
   but by only 0.26 bp. At the hourly scale it has no skill over about 175,000 or more cases.
@@ -288,8 +305,9 @@ simulations approved neither short-timeframe rule on any stock here either. Reve
 
 ## Open issues and guesses to revisit
 
-- **The next idea needs new information.** Past prices alone do not cover costs here. Untested:
-  volume, news or earnings times, holding overnight, and lower-cost order types.
+- **The next idea needs new information.** Past prices alone do not cover costs here. Volume
+  did not either. Untested: news or earnings times, holding for days instead of minutes (costs
+  matter less, and decades of daily prices are free), and lower-cost order types.
 - **Little unseen data.** 19 trading days per stock. Yahoo keeps only ~60 days of 5-minute bars;
   paper trading adds genuinely new days, and a longer 5-minute history needs a paid source.
 - **Backtest fills are slightly generous.** It trades at the same closing price that triggered

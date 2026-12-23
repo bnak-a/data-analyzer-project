@@ -1,6 +1,7 @@
 """The refinement loop: trade accounting, statistics, and that it finds edges only where planted."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,7 @@ import improve_cli
 from analysis.improve import (CONDITIONS, HOURLY_SPEC, Panel, Rule, aligned, cluster_ols,
                               find_trades, forecast_test, grade_trades, learn, needed_trades, period,
                               propose_gate, real_panels, refine_on_history, refine_rule, simulate)
-from simulation import BAR_MINUTES, HistoryModel
+from simulation import BAR_MINUTES, HistoryModel, VolumeModel, relative_volume
 
 SPEC = HOURLY_SPEC
 
@@ -143,3 +144,48 @@ def test_exam_can_only_be_taken_once(tmp_path, capsys):
     with pytest.raises(SystemExit):
         improve_cli.main(["--exam", "--out", str(out)])
     assert "already used" in capsys.readouterr().err
+
+
+# ---- volume -------------------------------------------------------------------------
+def _volume_model(signal):
+    m = _model(NONE)
+    u = np.random.default_rng(1).normal(0, 0.4, 5000)
+    s = np.array(signal, float)
+    return replace(m, signal=s, signal_raw=s, volume=VolumeModel(-0.16, 0.5, 0.2, u))
+
+
+HEAVY_REVERTS = [0.0] * 6 + [-0.2, 0, 0]  # moves reverse only when trading was heavy
+
+
+def test_relative_volume_uses_only_the_past():
+    slots = np.tile(np.arange(7), 30)
+    v = np.random.default_rng(0).lognormal(size=210) * (1 + slots)
+    v[100] = 0
+    a = relative_volume(v, slots)
+    assert np.isnan(a[:35]).all() and np.isfinite(a[35:]).all() and a[100] == 0
+    w = v.copy()
+    w[150:] *= 50
+    np.testing.assert_array_equal(a[:150], relative_volume(w, slots)[:150])
+    assert a[160] < relative_volume(w, slots)[160]
+
+
+def test_volume_pattern_is_learned_and_used():
+    p = simulate([_volume_model(HEAVY_REVERTS)], SPEC, (7,), 40)
+    pat = learn(p.price, p.slots, p.new_day, SPEC, p.volume)
+    assert pat.coef[6] == pytest.approx(-0.2, abs=0.05) and pat.p_value < 1e-4
+    vol = pat.models[0].volume
+    assert vol.persist == pytest.approx(0.5, abs=0.07) and vol.react == pytest.approx(0.2, abs=0.05)
+    r = refine_rule([_volume_model(HEAVY_REVERTS)], "reversion", SPEC, cost=2.0)
+    assert r["approved"] and ("volume", ">") in [g[:2] for g in r["rule"].gates]
+    assert "usual volume" in r["rule"].text(SPEC)
+    assert not refine_rule([_volume_model([0.0] * 9)], "reversion", SPEC, cost=2.0)["approved"]
+
+
+def test_volume_rules_ignore_the_future():
+    p = simulate([_volume_model(HEAVY_REVERTS)], SPEC, (8,), 20)
+    V = p.volume.copy()
+    V[:, 500:] += 2
+    rule = Rule("reversion", 2, 1.0, 2, (("volume", ">", 0.1),))
+    a, b = find_trades(p, rule, SPEC, 0.0), find_trades(replace(p, volume=V), rule, SPEC, 0.0)
+    assert np.array_equal(a["buy"][a["buy"] < 500], b["buy"][b["buy"] < 500])
+    assert len(b["buy"]) > len(a["buy"])

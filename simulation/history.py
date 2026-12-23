@@ -54,6 +54,17 @@ def bar_slots(index, minutes: int = BAR_MINUTES, day_bars: int = BARS_PER_DAY) -
 
 
 @dataclass(frozen=True)
+class VolumeModel:
+    """Relative volume (log of volume over what is usual at that time of day):
+    v[t] = const + persist * v[t-1] + react * |y[t]| + u[t], u drawn from the stock's own."""
+
+    const: float
+    persist: float
+    react: float      # big moves come with heavy trading
+    shocks: np.ndarray
+
+
+@dataclass(frozen=True)
 class HistoryModel:
     mu: float               # annualized drift
     sigma: float            # annualized trading-hours volatility
@@ -68,6 +79,8 @@ class HistoryModel:
     signal_p: float         # F-test p-value
     shrink: float           # 0 = pattern indistinguishable from noise, 1 = taken at face value
     windows: tuple[int, ...] = SIGNAL_WINDOWS
+    volume: VolumeModel | None = None  # with it, signal has a third set of coefficients: each
+                                       # past move times the relative volume it came with
 
 
 def _garch_h(x2: np.ndarray, a: float, b: float) -> np.ndarray:
@@ -160,9 +173,35 @@ def fit_history_model(prices, slots, new_day, dt: float = DT) -> HistoryModel:
                         raw, np.asarray(fit.tvalues)[1:], float(fit.f_pvalue), float(shrink))
 
 
+V_MAX = 3.0  # GUESS: relative volume is cut off at e^3, 20 times more or less than usual
+
+
+def relative_volume(volume, slots, days: int = 10) -> np.ndarray:
+    """Log volume minus its average at the same time of day over the last `days` days (at
+    least 5, else NaN). Bars Yahoo reports as zero or missing count as usual volume."""
+    v = np.asarray(volume, dtype=float)
+    lv = pd.Series(np.log(np.where(v > 0, v, np.nan)))
+    usual = lv.groupby(np.asarray(slots)).transform(
+        lambda s: s.rolling(days, min_periods=5).mean().shift(1))
+    rel = (lv - usual).clip(-V_MAX, V_MAX)
+    return rel.where(usual.isna() | lv.notna(), 0.0).to_numpy()
+
+
+def fit_volume(rel, y, kept) -> VolumeModel:
+    """Fit VolumeModel. y and kept come from fit_shape()."""
+    move = np.full(len(rel), np.nan)
+    move[kept] = np.abs(y)
+    X = np.column_stack([np.ones(len(rel) - 1), rel[:-1], move[1:]])
+    ok = np.isfinite(X).all(axis=1) & np.isfinite(rel[1:])
+    fit = fit_ols(X[ok], rel[1:][ok], names=("const", "persist", "react"))
+    return VolumeModel(*(float(b) for b in fit.beta), np.asarray(fit.resid))
+
+
 def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: int, seed=None,
-                     signal: bool = False, mu: float | None = None, dt: float = DT) -> np.ndarray:
-    """(n_paths, len(slots)) price paths on the given bar calendar; column 0 is s0."""
+                     signal: bool = False, mu: float | None = None, dt: float = DT,
+                     with_volume: bool = False):
+    """(n_paths, len(slots)) price paths on the given bar calendar; column 0 is s0.
+    with_volume: return (paths, relative volume) instead, for a model that has volume."""
     if s0 <= 0 or n_paths < 1:
         raise ValueError("s0 and n_paths must be positive")
     slots, new_day = np.asarray(slots), np.asarray(new_day)
@@ -174,10 +213,19 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
     lag, k = max(model.windows), len(model.windows)
     past = np.zeros((lag + T, n_paths))  # standardized returns, zero before the start
     filled = lag
+    vol = model.volume
+    if with_volume and vol is None:
+        raise ValueError("this model has no volume")
+    if vol is not None:
+        u = vol.shocks[rng.integers(0, len(vol.shocks), (T, n_paths))]
+        v = np.zeros((lag + T, n_paths))  # v[lag + t] belongs to bar t
     h = np.ones(n_paths)
     lr = np.zeros((T, n_paths))
     for t in range(1, T):
         if new_day[t]:
+            if vol is not None:  # no intraday move to react to: use a typical one
+                v[lag + t] = np.clip(vol.const + vol.persist * v[lag + t - 1] + 0.8 * vol.react
+                                     + u[t], -V_MAX, V_MAX)
             continue
         y = e[t]
         if use_signal:
@@ -186,12 +234,18 @@ def simulate_history(model: HistoryModel, s0: float, slots, new_day, n_paths: in
                 y = y + model.signal[j] * z
                 if len(model.signal) > k:
                     y = y + model.signal[k + j] * np.where(np.abs(z) > BIG, z, 0.0)
+                if len(model.signal) > 2 * k:
+                    y = y + model.signal[2 * k + j] * z * v[lag + t - w:lag + t].mean(axis=0)
             past[filled] = y
             filled += 1
+        if vol is not None:
+            v[lag + t] = np.clip(vol.const + vol.persist * v[lag + t - 1] + vol.react * np.abs(y)
+                                 + u[t], -V_MAX, V_MAX)
         s = base[t] * np.sqrt(h)
         lr[t] = mu * dt - 0.5 * s * s + s * y
         h = np.minimum((1 - model.a - model.b) + model.a * h * y * y + model.b * h, H_MAX)
-    return s0 * np.exp(np.cumsum(lr, axis=0)).T
+    paths = s0 * np.exp(np.cumsum(lr, axis=0)).T
+    return (paths, v[lag:].T) if with_volume else paths
 
 
 def realism_stats(paths, new_day) -> dict[str, float]:

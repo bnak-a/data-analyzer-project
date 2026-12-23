@@ -214,10 +214,11 @@ function render(){
 }
 function renderLoop(){
   const L=DATA.improvement;if(!L)return;$('loop').hidden=false;
-  const V={'makes money':'Makes money','ruled out':'Ruled out','too few trades':'Too few trades to tell'};
-  $('loop_note').textContent=`Each rule was refined on simulated paths or on the learning period, then checked on real prices it had not seen (${Object.entries(L.dates).map(([s,d])=>`${s} bars: ${d[2]} to ${d[3]}`).join('; ')}). Profit is per trade, after costs, beyond the market's move; 1 bp = 0.01%. "Ruled out" means enough trades to exclude an edge of ${L.target_bps} bp.`;
-  $('t_loop').innerHTML='<div style="overflow-x:auto">'+table(['Rule','Bars','Refined on','Real trades','Profit per trade','t','Result'],L.versions.map(r=>[
-    r.text+(r.variant=='relative'?' (stock against the market)':''),r.scale,r.source=='simulated'?'simulated paths':'learning period',r.check.n.toLocaleString(),`${fmt(r.check.mean,1)} bp`,fmt(r.check.t,1),V[r.check.verdict]]))+'</div>';
+  const V={'makes money':'Makes money','ruled out':'Ruled out','too few trades':'Can&#39;t tell yet'};
+  $('loop_note').textContent=`Each rule was refined on simulated paths or on the learning period, then checked on real prices it had not seen (${Object.entries(L.dates).map(([s,d])=>`${s} bars: ${d[2]} to ${d[3]}`).join('; ')}). Profit is per trade, after costs, beyond the market's move; 1 bp = 0.01%. "Ruled out" means enough trades to exclude an edge of ${L.target_bps} bp; "Can't tell yet" means too few.`;
+  const seen=new Set(),rows=L.versions.filter(r=>{const k=r.scale+r.variant+r.text;return seen.has(k)?false:seen.add(k)}).sort((a,b)=>(a.scale>b.scale)-(a.scale<b.scale));  // the same rule can be reached twice
+  $('t_loop').innerHTML='<div style="overflow-x:auto">'+table(['Rule','Bars','Refined on','Real trades','Profit per trade','t','Result'],rows.map(r=>[
+    r.text+(r.variant=='relative'?' (stock against the market)':''),r.scale.replace('-','\u2011'),r.source=='simulated'?'simulation':'history',r.check.n.toLocaleString(),`${fmt(r.check.mean,1)} bp`,fmt(r.check.t,1),V[r.check.verdict]]))+'</div>';
 }
 render();renderLoop();
 </script>
