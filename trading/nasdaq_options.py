@@ -14,10 +14,11 @@ from __future__ import annotations
 from .nasdaq import FUND, PRESETS
 
 VOL_INDEX = "^VXN"  # Cboe's index of how much movement Nasdaq-100 options are priced for
-# Different strategies tested on Nasdaq prices so far: 7 in the first round, 20 in the second. The
+# Different strategies tested on Nasdaq prices so far: 7 in the first round, 20 in the second and 47
+# modified versions in the third. The
 # best of many looks good by luck, so every verdict has to allow for all of them. Add to this when
 # another is tried, even if it is not kept.
-TRIED = 27
+TRIED = 74
 SHORT_DTE, SWING_DTE = 7, 30  # GUESS: calendar days to expiry for trades of a day or less, and longer
 MOST_DAYS = 10                # GUESS: a bought option loses value daily, so never hold it longer
 

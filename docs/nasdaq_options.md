@@ -22,8 +22,32 @@ Average profit per trade, as a share of the premium paid, after costs. The last 
 | 10 | Bet against yesterday | 1756 | 2007-01 to 2020-12 | -3.0% ± 1.1% | 100% | 75% / 50% | -88% | Fails |
 | 11 | Last half hour | 474 | 2024-02 to 2026-02 | -3.1% ± 1.0% | 100% | 75% / 50% | -58% | Fails |
 
-- To count as promising, "could be luck" must be under 0.19%: 5% shared between the 27 strategies tried so far.
+- To count as promising, "could be luck" must be under 0.07%: 5% shared between the 74 versions tried so far.
 - The rules are in `trading/nasdaq_options.py`, each with its source, its track record and its flaws.
+
+## Second round: modified until they make money?
+
+Five research agents changed the rules and the options themselves: strikes in the money, longer expiries, spreads, trend and
+volatility filters. They used prices from 2007 to 2020 (hourly: February 2024 to July 2025), and 47 versions. Two agents
+found nothing worth a final check. The best version of each of the other three got **one** test on 2001 to 2006, prices no
+test here had used. To pass, it had to make money on QQQ with under a 1.7% chance of luck (5% shared between three).
+
+| Version | 2007 to 2020 | 2001 to 2006 (unseen) | Could be luck | SPY, 2001 to 2006 | Result |
+|---|---|---|---|---|---|
+| Seven-day low, call in the money, 50-day average above the 200-day | +4.8% (136 trades) | +0.4% ± 8.5% (41) | 46% | +2.1% | Fails |
+| Calm uptrend, call spread 90 days out | +7.3% (111) | -1.6% ± 8.9% (41) | 64% | +1.2% | Fails |
+| Uptrend, **sell** a put spread 30 days out | +6.5% (194) | +4.7% ± 5.6% (58) | 4.9% | +7.2% | Close, but does not pass |
+
+- Averages are per trade, as a share of the money at risk, after costs. In 2007 to 2020 they are the best of many versions.
+- The first two show what tuning does: good on the prices they were tuned on, nothing on the ones they were not.
+- The put spread made money in both periods, mostly because the market rose: the same trades on random dates earned +5.7%
+  and +2.7%. It also depends on the modelled prices: with option volatility 15% lower, almost nothing is left beyond what
+  holding QQQ earns. It sells options, with a capped loss, which this program does not do. About 7 to 8 of 10 trades won,
+  and the worst lost 88% of the money at risk.
+- The seven-day low is a published rule from a book that used prices from these years, so 2001 to 2006 was new to us, not to it.
+- 2001 to 2006 has now been used, and cannot serve as unseen prices again. The most recent 30% of days are still untouched.
+
+So the program says **"Not a good time to trade"** until a strategy earns enough evidence and has a signal.
 
 ## How a trade is decided
 

@@ -4,6 +4,7 @@
            their evidence from practice days, and see which have a signal at this moment
   ticket   for a signal: which option, how many, the stop, the target, when to get out, and what
            happens if the strategy knows nothing (simulated)
+  good     it is a good time to trade only if a strategy with enough evidence has a signal now
   confirm  nothing is bought until the user confirms that ticket. It is priced again at that moment
   watch    while the program runs, sell at the stop, the target, the time limit or the strategy's own exit
 
@@ -331,9 +332,13 @@ class Desk:
                     row["ticket"] = self._ticket(key, sig, res, q)
                     self.tickets[row["ticket"]["id"]] = row["ticket"]
                 rows.append(row)
+            proven = [r["result"]["verdict"]["label"] == "promising" for r in rows]
             return {"when": str(self.now())[:16], "open": q["open"], "spot": q["spot"], "vxn": 100 * q["vxn"],
                     "seconds": time.time() - began, "real_quotes": bool(self._options()[0]), "testers": rows,
-                    "tried": TRIED, "proven": any(r["result"]["verdict"]["label"] == "promising" for r in rows),
+                    "tried": TRIED, "proven": any(proven),
+                    # Only a strategy that earned its evidence makes this a good time to trade. The best of
+                    # a weak set does not, however strong its signal looks.
+                    "good": any(p and "ticket" in r for p, r in zip(proven, rows)),
                     "account": self.status()}
 
     # ---- trading ----------------------------------------------------------------------

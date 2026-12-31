@@ -301,6 +301,20 @@ def test_real_quotes_are_used(tape):
     json.dumps(desk.status())
 
 
+def test_good_time_needs_evidence_and_a_signal(tape, monkeypatch):
+    go(tape, "2026-03-11 10:31")
+    f = tape.desk().find()
+    assert ticket(f, "first-hour") and not f["good"] and not f["proven"]  # a weak signal is not enough
+    old = options_desk.test_options
+    won = lambda which: lambda key, *a: {**old(key), "verdict": {"label": "promising" if key == which else "unsure"}}
+    for i, (which, good) in enumerate([("first-hour", True), ("panic", False)]):  # panic has no signal
+        monkeypatch.setattr(options_desk, "test_options", won(which))
+        desk = tape.desk()
+        desk.n_paths = 20 + i  # so the saved research is not reused
+        f = desk.find()
+        assert f["proven"] and f["good"] == good
+
+
 def test_small_account_is_told(tape):
     go(tape, "2026-03-11 10:31")
     desk = tape.desk()

@@ -58,6 +58,7 @@ summary{cursor:pointer}
 @media(max-width:900px){.pick3{grid-template-columns:1fr}}
 .pick3 ul,.ticket ul,.ticket ol{margin:4px 0 0;padding-left:20px}.pick3 .card>*+*{margin-top:8px}
 .ticket{border-left:6px solid var(--s1)}.ticket h3{font-size:20px;margin:0}
+.now{border-left:6px solid var(--warn);padding:2px 0 2px 16px;margin-top:16px}.now.good{border-left-color:var(--good)}.now h2{font-size:26px;line-height:1.25}
 .note{border-left:4px solid var(--warn);padding:4px 0 4px 14px;margin-top:14px}
 .tag{font-size:13px;font-weight:600}.tag.fails{color:var(--bad)}.tag.unsure{color:var(--warn)}.tag.promising{color:var(--s1)}
 [hidden]{display:none!important}
@@ -66,7 +67,7 @@ summary{cursor:pointer}
 <body><main>
 <section class="card" id="desk">
  <h2 style="font-size:20px">Nasdaq options, right now</h2>
- <p class="soft">Runs 11 strategies on fresh prices, ranks them, and shows any that want to buy a call or a put on QQQ, the fund that holds the Nasdaq-100. Pretend money only. Nothing is bought until you confirm it.</p>
+ <p class="soft">Runs 11 strategies on fresh prices, ranks them, and says whether it is a good time to buy a call or a put on QQQ, the fund that holds the Nasdaq-100. Pretend money only. Nothing is bought until you confirm it.</p>
  <div class="row" style="margin-top:12px"><button class="go" type="button" id="find">Look for trades now</button>
   <label class="opt"><span class="word">Pretend account $</span><input type="number" id="d_start" min="1000" step="1000" style="width:110px"></label>
   <label class="opt"><span class="word">Risk per trade</span><input type="number" id="d_risk" min="0.1" max="10" step="any"><span class="word">%</span></label>
@@ -339,13 +340,14 @@ function pickCard(x){
  <div class="small"><b>Flaws</b><ul>${x.flaws.map(f=>`<li>${esc(f)}</li>`).join('')}</ul></div>
  <p class="small soft">${esc(x.record)} <a href="${esc(x.url)}" target="_blank" rel="noopener" style="color:var(--s1)">Source</a></p></div>`}
 function showFound(f){
- const now=f.testers.filter(x=>x.ticket);
- $('d_found').innerHTML=`${f.proven?'':`<p class="note"><b>No strategy here has been shown to make money with options.</b> The ranking says which has the best evidence so far, not which will win. ${f.tried} strategies were tried, so the best one is partly luck.</p>`}
+ const now=f.testers.filter(x=>x.ticket),ok=x=>x.result.verdict.label==='promising',good=now.filter(ok),weak=now.filter(x=>!ok(x));
+ $('d_found').innerHTML=`<div class="now${f.good?' good':''}" role="status"><h2>${f.good?'A trade worth considering':'Not a good time to trade'}</h2><p>${f.good?'A strategy with enough evidence has a signal now. It can still lose.':f.proven?'The strategies with enough evidence have no signal right now. Look again at the times below.':`None of the ${f.testers.length} strategies has shown that it makes money with options, after trying ${f.tried} versions in all. The best choice is to stay out.`}</p></div>
  <p class="soft small" style="margin-top:12px">${f.when} ${NY}. QQQ ${cash(f.spot)}. The options market expects swings of ${f.vxn.toFixed(0)}% a year. The market is ${f.open?'open':'closed'}. Took ${f.seconds.toFixed(0)} seconds.</p>
- ${now.length?now.map(ticketCard).join(''):'<p style="margin-top:14px"><b>No strategy has a signal right now, so there is nothing to trade.</b> The cards say when to look again.</p>'}
- <h2 style="margin-top:22px">Top 3 by evidence</h2><div class="pick3">${f.testers.slice(0,3).map(pickCard).join('')}</div>
+ ${good.map(ticketCard).join('')}
+ ${weak.length?`<details style="margin-top:14px"><summary>Practice anyway: ${weak.length} weak signal${weak.length>1?'s':''} (pretend money)</summary><p class="small soft" style="margin-top:6px">These are not recommendations. Following them with pretend money shows whether a strategy does better than its past.</p>${weak.map(ticketCard).join('')}</details>`:good.length?'':'<p class="soft" style="margin-top:14px">No strategy has a signal right now, not even a weak one.</p>'}
+ <h2 style="margin-top:22px">Top 3 by evidence so far</h2><div class="pick3">${f.testers.slice(0,3).map(pickCard).join('')}</div>
  <details style="margin-top:14px"><summary>All 11 strategies</summary>${table(['Strategy','Verdict','Past trades','Average, after costs','Could be luck','Stop','Target','Now'],f.testers.map(x=>tr([esc(x.name),LABEL[x.result.verdict.label],x.result.n,pct(x.result.net,1),(100*x.result.p).toFixed(0)+'%',x.result.stop+'%',x.result.target?x.result.target+'%':'none',x.ticket?(x.ticket.call?'Call':'Put'):'–'])))}
- <p class="small soft" style="margin-top:8px">Averages are a share of the premium paid. Past option prices are modelled from QQQ and the Nasdaq volatility index, because real ones are not free. “Could be luck” must be under ${(5/f.tried).toFixed(2)}% to count, because so many were tried.</p></details>`;
+ <p class="small soft" style="margin-top:8px">Averages are a share of the premium paid. Past option prices are modelled from QQQ and the Nasdaq volatility index, because real ones are not free. “Could be luck” must be under ${(5/f.tried).toFixed(3)}% to count, because so many were tried.</p></details>`;
  $('d_found').querySelectorAll('[data-confirm]').forEach(b=>b.onclick=()=>act('/api/options/confirm',{id:b.dataset.confirm},b,()=>b.closest('.ticket').remove()))}
 async function act(path,body,b,then){
  b.disabled=true;$('d_error').hidden=true;
