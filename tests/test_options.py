@@ -58,6 +58,27 @@ def test_trades_by_hand():
     assert (tr.net >= -100).all()
 
 
+def test_spread_by_hand():
+    s = daily(600)
+    c = np.full(600, 100.0)
+    c[300:] = 101.0
+    s = replace(s, close=c, open=np.r_[c[0], c[:-1]])
+    strat = {"side": "buy", "entry": [{"type": "change", "op": "rises", "pct": 0.5, "n": 1, "unit": "days"}],
+             "exit": {"hold": {"n": 15, "unit": "days"}}}
+    test = lambda s: option_trades(s, s.market(), np.full((1, 600), 0.2), strat, 30, {"otm": 0.5, "width": 1}, 15).net
+    move, fee = 0.2 * np.sqrt(30 / 365), lambda x: 0.01 * x + 2e-5 * 101
+    high, low = 101 * np.exp(-0.5 * move), 101 * np.exp(-1.5 * move)
+    put = lambda k, v, days: float(bs_price(101, k, days / 365, v, False))
+    a, b = put(high, 0.21, 30), put(low, 0.23, 30)
+    got = a - b - fee(a) - fee(b)
+    days = 30 - (s.index[316] - s.index[301]).days
+    a, b = put(high, 0.21, days), put(low, 0.23, days)
+    assert test(s).shape == (1, 1)
+    assert test(s)[0, 0] == pytest.approx(100 * (got - (a - b + fee(a) + fee(b))) / (high - low - got))
+    c[310:] = 60  # a crash loses the money at risk and no more
+    assert -100 <= test(replace(s, close=c, open=np.r_[c[0], c[:-1]]))[0, 0] < -95
+
+
 def test_no_lookahead():
     s = daily(900)
     key = "double-7"
@@ -164,7 +185,8 @@ class Tape:
 @pytest.fixture
 def tape(tmp_path, monkeypatch):
     canned = {"n": 50, "t": 0.5, "p": 0.3, "net": 1.0, "stop": 50.0, "target": 100.0, "verdict": {"label": "unsure"}}
-    monkeypatch.setattr(options_desk, "test_options", lambda key, *a: {"key": key, **canned})
+    monkeypatch.setattr(options_desk, "test_options", lambda key, *a: {"key": key, **canned, **(
+        {"stop": 100.0, "target": None} if "spread" in TESTERS[key] else {})})
     tape = Tape()
     tape.desk = lambda: Desk(tmp_path, tape, tape.chain,
                              lambda: tape.t.tz_localize("America/New_York").timestamp(), 10)
@@ -184,10 +206,10 @@ def test_confirm_then_stop(tape):
     desk = tape.desk()
     t = ticket(desk.find(), "first-hour")
     assert t["call"] and t["open_now"] and t["contracts"] >= 1 and t["source"] == "model"
-    assert t["contracts"] * t["one_risks"] <= 2000 and pd.Timestamp(t["expiry"]) >= tape.t + pd.Timedelta(days=6)
+    assert t["contracts"] * t["one_risks"] <= 4000 and pd.Timestamp(t["expiry"]) >= tape.t + pd.Timedelta(days=6)
     assert not desk.status()["positions"]  # nothing is bought before the user says yes
     p = desk.confirm(t["id"])
-    assert p["status"] == "open" and desk.status()["cash"] == pytest.approx(1e5 - 100 * p["contracts"] * p["price"])
+    assert p["status"] == "open" and desk.status()["cash"] == pytest.approx(2e5 - 100 * p["contracts"] * p["price"])
     with pytest.raises(RuleError):
         desk.confirm(t["id"])
     assert ticket(desk.find(), "first-hour") is None
@@ -200,7 +222,7 @@ def test_confirm_then_stop(tape):
     desk.watch()
     s = desk.status()
     assert not s["positions"] and s["closed"][0]["why"] == "Stop loss"
-    assert s["cash"] == pytest.approx(1e5 + s["closed"][0]["profit"]) and s["closed"][0]["profit"] < 0
+    assert s["cash"] == pytest.approx(2e5 + s["closed"][0]["profit"]) and s["closed"][0]["profit"] < 0
     assert ticket(desk.find(), "first-hour") is None
 
 
@@ -250,7 +272,7 @@ def test_daily_signal_waits_over_a_holiday(tape):
     go(tape, "2026-03-11 17:00")
     desk = tape.desk()
     p = desk.confirm(ticket(desk.find(), "daily-reversal")["id"])
-    assert p["status"] == "waiting" and desk.status()["cash"] == 1e5
+    assert p["status"] == "waiting" and desk.status()["cash"] == 2e5
     go(tape, "2026-03-12 11:00")
     desk.watch()
     assert desk.status()["positions"][0]["status"] == "waiting"
@@ -272,7 +294,7 @@ def test_program_off_at_the_open(tape):
     go(tape, "2026-03-12 13:00")
     desk.watch()
     s = desk.status()
-    assert not s["positions"] and s["closed"][0]["status"] == "cancelled" and s["cash"] == 1e5 and s["n"] == 0
+    assert not s["positions"] and s["closed"][0]["status"] == "cancelled" and s["cash"] == 2e5 and s["n"] == 0
 
 
 def test_failed_download_buys_nothing(tape):
@@ -286,13 +308,55 @@ def test_failed_download_buys_nothing(tape):
     assert not desk.status()["positions"]
 
 
+@pytest.mark.parametrize("quotes", [False, True])
+def test_put_spread(tape, quotes):
+    """Sold on any day of an uptrend and held 15 trading days."""
+    tape.quotes = quotes
+    tape.jumps.append(("2025-12-01", 15))
+    go(tape, "2026-03-02 17:00")
+    desk = tape.desk()
+    f = desk.find()
+    t = ticket(f, "put-spread")
+    wide = t["strike"] - t["low"]
+    assert not t["call"] and wide > 0 and t["strike"] < t["spot"] and 0 < t["price"] < wide
+    assert t["contracts"] * t["one_costs"] <= 4000 and not f["good"] and t["source"] == ("cboe" if quotes else "model")
+    desk.confirm(t["id"])
+    go(tape, "2026-03-03 09:31")
+    desk.watch()
+    p = desk.status()["positions"][0]
+    assert p["status"] == "open" and p["last"] < p["price"] and p["price"] == pytest.approx(t["price"], rel=0.05)
+    assert ticket(desk.find(), "put-spread") is None
+    go(tape, "2026-03-23 15:50")
+    desk = tape.desk()
+    desk.watch()
+    assert desk.status()["positions"]
+    go(tape, "2026-03-24 09:31")
+    desk.watch()
+    done = desk.status()["closed"][0]
+    assert done["why"] == "Time limit" and done["profit"] > 0  # QQQ went nowhere, so the puts lost value
+
+
+def test_put_spread_loss_is_capped(tape):
+    tape.jumps += [("2025-12-01", 15), ("2026-03-04 09:30", -200)]
+    go(tape, "2026-03-02 17:00")
+    desk = tape.desk()
+    desk.confirm(ticket(desk.find(), "put-spread")["id"])
+    for when in ("2026-03-03 09:31", "2026-03-04 10:00", "2026-03-24 09:31"):
+        go(tape, when)
+        desk.watch()
+    s = desk.status()
+    done = s["closed"][0]
+    assert not s["positions"] and -4000 <= done["profit"] < 0 and done["net"] >= -100
+    assert s["cash"] == pytest.approx(2e5 + done["profit"])
+
+
 def test_real_quotes_are_used(tape):
     tape.quotes = True
     go(tape, "2026-03-11 10:31")
     desk = tape.desk()
     f = desk.find()
     t = ticket(f, "first-hour")
-    assert f["real_quotes"] and t["source"] == "cboe" and t["iv"] == pytest.approx(0.3, abs=0.04) and t["strike"] % 5 == 0
+    assert f["real_quotes"] and t["source"] == "cboe" and t["iv"][0] == pytest.approx(0.3, abs=0.04) and t["strike"] % 5 == 0
     p = desk.confirm(t["id"])
     tape.quotes = False  # Cboe goes away: the volatility it showed is kept
     go(tape, "2026-03-11 10:45")

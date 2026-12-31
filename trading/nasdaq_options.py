@@ -153,9 +153,36 @@ TESTERS = {
 }
 
 
+TESTERS["put-spread"] = {
+    "name": "Uptrend put spread",
+    "idea": "While QQQ is above its 200-day average, sell a put below the price and buy a cheaper one further "
+            "down. You keep the money received unless QQQ falls clearly. The second put caps the loss.",
+    "source": "Follows the idea of Cboe's PutWrite index: option buyers tend to overpay for protection",
+    "url": "https://www.cboe.com/insights/posts/white-paper-shows-volatility-risk-premium-facilitated-higher-risk-adjusted-returns-for-put-index",
+    "record": "The index, on the S&P 500 and without the second put, swung less than shares from 1986 to 2018. "
+              "Our version just missed its one test on unseen prices (2001 to 2006).",
+    "timeframe": "1d",
+    "strategy": {"side": "buy", "entry": [_above(200)], "exit": {"hold": {"n": 15, "unit": "days"}}},
+    "execute": "sell the higher put and buy the lower one in one order, hold 15 trading days, then buy it back. "
+               "No stop: the lower put is the limit on the loss",
+    # Sold as a pair. Distances below the price are in expected moves to expiry.
+    "spread": {"otm": 0.5, "width": 1.0}, "max_days": 15,
+    # The entry holds for months, so the day to start is arbitrary and it may start on any of them.
+    "any_day": True,
+    "trial": True,  # Brennan chose on 2026-12-31 to try it with pretend money. Never call it proven from past prices
+    "flaws": ["Most of its past profit came from the market rising. Random dates did almost as well.",
+              "Many small wins and a few big losses: the worst trade lost all the money at risk.",
+              "A sold put can be exercised early by its buyer, which a pretend account does not show."]}
+
+
+def most_days(key: str) -> int:
+    """Trading days after which the trade is closed whatever happens."""
+    return TESTERS[key].get("max_days", MOST_DAYS)
+
+
 def expiry_days(key: str) -> int:
     """Calendar days to expiry when the option is bought."""
     return SWING_DTE if TESTERS[key]["timeframe"] == "1d" else SHORT_DTE
 
 
-__all__ = ["FUND", "MOST_DAYS", "TESTERS", "TRIED", "VOL_INDEX", "expiry_days"]
+__all__ = ["FUND", "MOST_DAYS", "TESTERS", "TRIED", "VOL_INDEX", "expiry_days", "most_days"]

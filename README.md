@@ -70,7 +70,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 298 tests, ~3 min
+python -m pytest -q                                   # 302 tests, ~3 min
 
 python app.py                                         # test your own strategy in the browser
 
@@ -416,9 +416,10 @@ Press "Look for trades now" at the top of the page, during market hours (9:30 to
 
 The page answers first: **"Not a good time to trade"**, or a trade worth considering. The second needs a strategy with
 enough evidence and a signal now. No strategy has that evidence yet: 47 modified versions were tried in a second round,
-and none of the three best passed on prices they had not seen.
+and none of the three best passed on prices they had not seen. The closest, selling a put spread with a capped loss, is
+on trial with pretend money.
 
-1. **Eleven strategies run at the same time** on fresh QQQ prices. The first time each day takes about 20 seconds,
+1. **Twelve strategies run at the same time** on fresh QQQ prices. The first time each day takes about 20 seconds,
    because each is tested again; after that it takes a second or two.
 2. **The top 3 by evidence** are shown, with how to trade each one, its flaws, and when to look again.
 3. **If a strategy has a signal now,** you get a ticket (under "Practice anyway" if its evidence is weak): call or put, strike and expiry, how many contracts, stop,

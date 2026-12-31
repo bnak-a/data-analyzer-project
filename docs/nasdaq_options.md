@@ -1,6 +1,6 @@
 # Options on the Nasdaq-100: method and results
 
-Made 2026-12-31. The options desk at the top of the page (`python app.py`) runs 11 strategies on fresh prices of QQQ,
+Made 2026-12-31. The options desk at the top of the page (`python app.py`) runs 12 strategies on fresh prices of QQQ,
 the fund that holds the Nasdaq-100. If one has a signal, it proposes a call or a put with a stop, a target and a size,
 and buys it with **pretend money** only after you confirm. **None of the strategies has been shown to make money.**
 
@@ -25,6 +25,8 @@ Average profit per trade, as a share of the premium paid, after costs. The last 
 - To count as promising, "could be luck" must be under 0.07%: 5% shared between the 74 versions tried so far.
 - The rules are in `trading/nasdaq_options.py`, each with its source, its track record and its flaws.
 
+The 12th strategy, the uptrend put spread, is on trial and is described below.
+
 ## Second round: modified until they make money?
 
 Five research agents changed the rules and the options themselves: strikes in the money, longer expiries, spreads, trend and
@@ -42,18 +44,34 @@ test here had used. To pass, it had to make money on QQQ with under a 1.7% chanc
 - The first two show what tuning does: good on the prices they were tuned on, nothing on the ones they were not.
 - The put spread made money in both periods, mostly because the market rose: the same trades on random dates earned +5.7%
   and +2.7%. It also depends on the modelled prices: with option volatility 15% lower, almost nothing is left beyond what
-  holding QQQ earns. It sells options, with a capped loss, which this program does not do. About 7 to 8 of 10 trades won,
+  holding QQQ earns. It sells options, with a capped loss. About 7 to 8 of 10 trades won,
   and the worst lost 88% of the money at risk.
 - The seven-day low is a published rule from a book that used prices from these years, so 2001 to 2006 was new to us, not to it.
 - 2001 to 2006 has now been used, and cannot serve as unseen prices again. The most recent 30% of days are still untouched.
 
 So the program says **"Not a good time to trade"** until a strategy earns enough evidence and has a signal.
 
+### On trial: the uptrend put spread
+
+Brennan chose on 2026-12-31 to try it with pretend money. While QQQ is above its 200-day average, the program sells a
+30-day put half an expected move below the price, buys one a further expected move down, and closes both after 15
+trading days.
+
+- In the program's own test it made +5.5% ± 3.2% of the money at risk per trade (183 trades, 2007 to 2020), 79% of them
+  winners, and the worst lost all of it. **Simulated histories with nothing to find made the same, +5.5%.** So the past
+  profit comes from the rising market and from modelled prices that favour sellers, not from knowing when to trade.
+- It is always labelled "On trial, not proven", and never makes the page say it is a good time to trade.
+- There is no stop. The second put caps the loss, and the size is set so that the whole of it is at most 2% of the account.
+  One contract risks about $3,500 at QQQ $670, so the pretend account now starts at $200,000.
+- A spread counts as something bought for the money at risk. Its value is the distance between the strikes less what it
+  costs to close, so profits and the account add up as with a broker who holds that sum as collateral.
+- The buyer of a put can exercise it early. The pretend account does not show that.
+
 ## How a trade is decided
 
 1. **Direction** comes from the strategy's rules on QQQ: a call if it should rise, a put if it should fall.
 2. **Contract:** at the money, expiring in about 7 days for trades of a day or less and 30 days for longer ones.
-   Options are only bought, never sold short, so the premium is the most that can be lost.
+   Options are bought, so the premium is the most that can be lost. The put spread on trial is the one exception.
 3. **Stop and target:** 12 pairs are compared on the first 70% of the practice days. The pair that would have grown an
    account fastest wins, with every trade sized to lose the same amount at its stop.
 4. **Size:** at most 2% of the account lost at the stop, and at most 5% paid for one trade, because a jump through the

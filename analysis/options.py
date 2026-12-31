@@ -15,7 +15,10 @@ and costs. It leaves out that options of different strikes and expiries have dif
               swings. The real history is priced that way too for this comparison.
   6. verdict  the same bar as everywhere (verdict.verdict), shared between all strategies tried
 
-Only bought options: the most a trade can lose is what was paid for it.
+Options are bought, so the most a trade can lose is what was paid for it. One strategy on trial sells a put
+spread instead: it sells a put and buys a cheaper one further down. The most that can lose is the distance
+between the two less the money received. That sum is the "money at risk", and a spread is treated as something
+bought for it, worth the distance less what it costs to close. So everything else works the same for both.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import pandas as pd
 from scipy.special import ndtr
 
 from regression import fit_ols
-from trading.nasdaq_options import MOST_DAYS, TESTERS, TRIED, expiry_days
+from trading.nasdaq_options import MOST_DAYS, TESTERS, TRIED, expiry_days, most_days
 from trading.rules import Market, Timeframe, clean_strategy, run
 
 from .verdict import TRAIN_FRAC, Stock, luck_paths, path_scores, score, verdict
@@ -40,6 +43,8 @@ MOST_PAID = 5.0      # GUESS: % of the account one trade may cost. A gap through
 STOPS = (25.0, 35.0, 50.0, 75.0)      # GUESS: % of the premium. There is always a stop
 TARGETS = (50.0, 100.0, None)         # % gain. None means no target
 EXITS = [(s, t) for s in STOPS for t in TARGETS]
+NO_STOP = [(100.0, None)]             # a spread is held to its time limit: its loss is capped already
+SKEW = 0.10          # GUESS: volatility is this much higher (relative) for a put one expected move down
 YEAR = 365 * 24 * 60.0                # minutes
 
 
@@ -56,6 +61,27 @@ def bs_price(spot, strike, years, vol, call) -> np.ndarray:
 def cost_of(price, spot):
     """What one buy or sell loses against the middle price, per share."""
     return COST_SHARE * price + COST_FLOOR * spot
+
+
+def spread_strikes(spot, vol, dte: float, spread: dict):
+    """(put sold, put bought) for a spread, from the expected move to expiry."""
+    move = vol * np.sqrt(dte / 365)
+    return spot * np.exp(-spread["otm"] * move), spot * np.exp(-(spread["otm"] + spread["width"]) * move)
+
+
+def spread_vols(vol, spread: dict):
+    """The volatility each of the two puts is priced at."""
+    return vol * (1 + SKEW * spread["otm"]), vol * (1 + SKEW * (spread["otm"] + spread["width"]))
+
+
+def holding(spot, strike, low, years, vol, vol_low, call) -> tuple[np.ndarray, np.ndarray]:
+    """(middle value per share, cost of one trade in it) of an option, or of a sold put spread if `low` is
+    given: the distance between the strikes less what closing it takes."""
+    a = bs_price(spot, strike, years, vol, call)
+    if low is None:
+        return a, cost_of(a, spot)
+    b = bs_price(spot, low, years, vol_low, False)
+    return strike - low - (a - b), cost_of(a, spot) + cost_of(b, spot)
 
 
 # ---- volatility ---------------------------------------------------------------------
@@ -119,43 +145,50 @@ class OptionTrades:
     row: np.ndarray
     bar: np.ndarray      # bar of the decision to open
     sign: np.ndarray     # 1 a call, -1 a put
-    net: np.ndarray      # (trades, len(EXITS)) profit in % of the premium paid, after costs
+    net: np.ndarray      # (trades, exits) profit in % of the money at risk, after costs
 
 
-def option_trades(stock: Stock, m: Market, vol: np.ndarray, strategy: dict, dte: int) -> OptionTrades:
-    """Every option trade on every path, under every pair of exits. An at-the-money option is bought
+def option_trades(stock: Stock, m: Market, vol: np.ndarray, strategy: dict, dte: int,
+                  spread: dict | None = None, most: int = MOST_DAYS) -> OptionTrades:
+    """Every option trade on every path, under every pair of exits. With `spread` a put spread is sold. An at-the-money option is bought
     and sold at the prices of trading.rules: the next bar's opening price, never the one that gave the
     signal. Stops and targets are checked at bar closes, so a loss can run past the stop."""
-    tf = stock.tf
+    tf, exits = stock.tf, NO_STOP if spread else EXITS
     s = clean_strategy(strategy, tf)
+    if spread and s["side"] != "buy":
+        raise ValueError("a put spread is only for strategies that buy")
     tr = run(s, m, tf)
     sign = np.broadcast_to(np.asarray(tr.signs(s["side"]), float), tr.row.shape)
     m = m.settled(s)
     known = np.isfinite(vol[tr.row, tr.buy])
     row, buy, sell, sign = tr.row[known], tr.buy[known], tr.sell[known], sign[known]
-    sell = np.minimum(sell, buy + MOST_DAYS * tf.day_bars)
+    sell = np.minimum(sell, buy + most * tf.day_bars)
     closes, fills = _clocks(stock)
     if s["exit"]["end_of_day"] == "close":  # filled at the closing bell, not the next morning
         fills = np.where(m._last(1), closes, fills)
     spot, call = m.fill[row, buy], sign > 0
     expiry = fills[buy] + dte * 1440
-    price = lambda S, V, bar: bs_price(S, spot, (expiry - bar) / YEAR, V, call)
-    mid = price(spot, vol[row, buy], fills[buy])
-    paid = mid + cost_of(mid, spot)
-    done = np.zeros((len(row), len(EXITS)), bool)
-    net = np.zeros((len(row), len(EXITS)))
+    strike, low = spread_strikes(spot, vol[row, buy], dte, spread) if spread else (spot, None)
+
+    def price(S, V, bar):
+        v, v_low = spread_vols(V, spread) if spread else (V, None)
+        return holding(S, strike, low, (expiry - bar) / YEAR, v, v_low, False if spread else call)
+
+    paid = sum(price(spot, vol[row, buy], fills[buy]))
+    done = np.zeros((len(row), len(exits)), bool)
+    net = np.zeros((len(row), len(exits)))
     for k in range(1, int((sell - buy).max(initial=0)) + 1):
         b = np.minimum(buy + k, sell)
         live = buy + k <= sell
         if not live.any():
             break
         S, V = m.close[row, b], vol[row, b]
-        v = price(S, V, closes[b])
-        gain = 100 * ((v - cost_of(v, S)) / paid - 1)
+        v, fee = price(S, V, closes[b])
+        gain = 100 * ((v - fee) / paid - 1)
         F = m.fill[row, b]
-        w = price(F, V, fills[b])
-        out = 100 * (np.maximum(w - cost_of(w, F), 0) / paid - 1)
-        for j, (stop, target) in enumerate(EXITS):
+        w, fee = price(F, V, fills[b])
+        out = 100 * (np.maximum(w - fee, 0) / paid - 1)
+        for j, (stop, target) in enumerate(exits):
             hit = b == sell
             hit = hit | (gain <= -stop)
             if target:
@@ -169,6 +202,8 @@ def option_trades(stock: Stock, m: Market, vol: np.ndarray, strategy: dict, dte:
 def choose_exits(tr: OptionTrades, early: np.ndarray, n_paths: int) -> np.ndarray:
     """For each path, the pair of exits that grew an account fastest on the `early` trades. Every pair
     risks RISK % of the account at its stop, and pays at most MOST_PAID % of it. Without early trades, the first pair with no target."""
+    if tr.net.shape[1] == 1:
+        return np.zeros(n_paths, int)
     size = np.array([min(RISK / s, MOST_PAID / 100) for s, _ in EXITS])
     growth = np.log1p(np.maximum(size * tr.net[early] / 100, -0.99))
     total = np.stack([np.bincount(tr.row[early], weights=g, minlength=n_paths) for g in growth.T])
@@ -185,9 +220,10 @@ def test_options(key: str, stock: Stock, vol: np.ndarray, n_paths: int = 1000, s
                  tries: int = TRIED) -> dict:
     """Test one of the TESTERS. `stock` and `vol` (from align_vol) must hold practice days only."""
     t = TESTERS[key]
-    dte = expiry_days(key)
+    dte, spread, most = expiry_days(key), t.get("spread"), most_days(key)
+    trades = lambda m, v: option_trades(stock, m, v, t["strategy"], dte, spread, most)
     day_of = np.cumsum(stock.new_day) - 1 if stock.tf.intraday else np.arange(len(stock.index))
-    real = option_trades(stock, stock.market(), vol[None], t["strategy"], dte)
+    real = trades(stock.market(), vol[None])
     out = {"key": key, "start": stock.dates[0], "end": stock.dates[-1], "dte": dte}
     n = len(real.row)
     if n == 0:
@@ -196,11 +232,11 @@ def test_options(key: str, stock: Stock, vol: np.ndarray, n_paths: int = 1000, s
     pick, net, day = _graded(real, day_of, 1)
     sc = score(net, day)
     model = VolModel.fit(stock, vol)
-    fake = option_trades(stock, stock.market(), model(stock.market(), stock.tf), t["strategy"], dte)
+    fake = trades(stock.market(), model(stock.market(), stock.tf))
     _, fnet, fday = _graded(fake, day_of, 1)
     mark = score(fnet, fday).t  # the real history priced like the simulated ones
     paths = luck_paths(stock, n_paths, seed)
-    sims = option_trades(stock, paths, model(paths, stock.tf), t["strategy"], dte)
+    sims = trades(paths, model(paths, stock.tf))
     _, snet, sday = _graded(sims, day_of, 2 * n_paths)
     luck = path_scores(snet, sims.row, sday, 2 * n_paths)
     luck = luck[np.isfinite(luck)]
@@ -208,8 +244,9 @@ def test_options(key: str, stock: Stock, vol: np.ndarray, n_paths: int = 1000, s
     p_sim = float(np.mean(luck >= worst)) if len(luck) >= 100 else 1.0
     v = verdict(sc.mean, sc, p_sim, 100 * 2 * COST_SHARE, tries)
     if v["label"] == "works":
-        v["label"] = "promising"  # practice days and modelled prices never prove anything
-    stop, target = EXITS[int(pick[0])]
+        # Practice days and modelled prices never prove anything, least of all for a strategy on trial.
+        v |= {"label": "unsure", "why": "trial"} if t.get("trial") else {"label": "promising"}
+    stop, target = (NO_STOP if spread else EXITS)[int(pick[0])]
     half = sc.bound(0.975)
     late = day >= TRAIN_FRAC * (day_of[-1] + 1)
     return out | {
@@ -229,7 +266,8 @@ test_options.__test__ = False
 # ---- one trade, now ------------------------------------------------------------------
 def odds(spot: float, strike: float, call: bool, paid: float, iv: float, sigma: float, stop: float,
          target: float | None, steps_today: int, days: int, dte: float, night_share: float,
-         close_last_night: bool = False, n: int = 4000, seed: int = 0) -> dict:
+         close_last_night: bool = False, n: int = 4000, seed: int = 0, low: float | None = None,
+         iv_low: float | None = None) -> dict:
     """If the strategy knows nothing, how does this very trade end? QQQ follows GBM with no drift and
     its recent volatility: `steps_today` 5-minute steps, then `days` nights each followed by a full day.
     With close_last_night it is sold at the open after the last night. The stop is checked at every step."""
@@ -244,8 +282,8 @@ def odds(spot: float, strike: float, call: bool, paid: float, iv: float, sigma: 
     z = np.random.default_rng(seed).standard_normal((n // 2, len(sd)))
     lp = np.cumsum(np.concatenate([z, -z]) * sd - sd**2 / 2, axis=1)
     S = spot * np.exp(lp)
-    v = bs_price(S, strike, left / YEAR, iv, call)
-    gain = 100 * ((v - cost_of(v, S)) / paid - 1)
+    v, fee = holding(S, strike, low, left / YEAR, iv, iv_low, call)
+    gain = 100 * (np.maximum(v - fee, 0) / paid - 1)
     hit = np.zeros(gain.shape, bool)
     hit[:, -1] = True
     hit |= gain <= -stop

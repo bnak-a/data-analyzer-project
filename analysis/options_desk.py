@@ -31,14 +31,15 @@ import pandas as pd
 from pandas.tseries.holiday import AbstractHolidayCalendar, GoodFriday, Holiday, nearest_workday
 
 from simulation import fetch_chart, parse_chart
-from trading.nasdaq_options import FUND, MOST_DAYS, TESTERS, TRIED, VOL_INDEX, expiry_days
+from trading.nasdaq_options import FUND, TESTERS, TRIED, VOL_INDEX, expiry_days, most_days
 from trading.rules import (TIMEFRAMES, RuleError, _number, clean_strategy, describe_condition, evaluate, mirror,
                            run)
 
-from .options import RISK, YEAR, align_vol, bs_price, cost_of, odds, size, test_options
+from .options import (RISK, YEAR, align_vol, bs_price, cost_of, odds, size, spread_strikes, spread_vols,
+                      test_options)
 from .verdict import Stock, lock_bar, stock_from_chart
 
-START = 100_000.0   # GUESS: pretend dollars. One option on QQQ costs $1,000 to $2,000
+START = 200_000.0   # GUESS: pretend dollars. At 2% risk, one put spread on QQQ needs about this much
 FRESH = 60          # seconds to reuse a download
 TICKET = 300        # seconds a ticket can be confirmed
 COMMISSION = 0.0065  # GUESS: per share, $0.65 a contract
@@ -198,6 +199,30 @@ class Desk:
         shut = len(_Closed().holidays(friday.normalize(), friday.normalize())) > 0
         return friday - pd.Timedelta(days=int(shut)), float(round(q["spot"]))
 
+    def price_trade(self, q: dict, t: dict, iv: list | None = None, real: bool = True) -> dict:
+        """Buying and selling price now of what a ticket or position holds. A sold put spread counts as bought for
+        the money at risk (see analysis/options.py), so its value rises when the puts get cheaper."""
+        expiry = _at(t["expiry"], 16)
+        a = self.price_option(q, expiry, t["strike"], t["call"], iv and iv[0], real)
+        if not t.get("low"):
+            return a | {"iv": [a["iv"]]}
+        b = self.price_option(q, expiry, t["low"], False, iv and iv[1], real)
+        if a["source"] != b["source"]:  # both from Cboe, or both modelled
+            return self.price_trade(q, t, iv, False)
+        wide = t["strike"] - t["low"]
+        return {"mid": wide - a["mid"] + b["mid"], "buy": wide - a["sell"] + b["buy"],
+                "sell": max(wide - a["buy"] + b["sell"], 0.0), "iv": [a["iv"], b["iv"]], "source": a["source"]}
+
+    def pick_spread(self, q: dict, dte: int, spread: dict) -> tuple[pd.Timestamp, float, float]:
+        """(expiry, put sold, put bought), at strikes that exist if Cboe's list is there."""
+        expiry, _ = self.pick_option(q, dte, False)
+        there = sorted(k[1] for k in self._options()[0] if k[0] == expiry and not k[2])
+        near = lambda x: min(there, key=lambda s: abs(s - x)) if there else float(round(x))
+        high, low = map(near, spread_strikes(q["spot"], q["vxn"], dte, spread))
+        if low >= high:
+            raise RuleError("There are no two suitable puts for a spread right now.")
+        return expiry, high, low
+
     # ---- research --------------------------------------------------------------------
     def test(self, key: str) -> dict:
         """The tester's evidence on practice days. Kept until those days change."""
@@ -235,6 +260,10 @@ class Desk:
         t = TESTERS[key]
         tf, stock, q = TIMEFRAMES[t["timeframe"]], self.finished(t["timeframe"]), self.quote()
         s, bar, i = clean_strategy(t["strategy"], tf), stock.index[-1], len(stock.index) - 1
+        if t.get("any_day"):
+            on = all(bool(evaluate(c, stock.market(), tf)[0, -1]) for c in s["entry"])
+            state = "none" if not on else "late" if self._missed(key, str(bar), q) else "now"
+            return {"sign": int(on), "state": state, "bar": str(bar)}
         tr = run(s, self._ahead(stock, q).market(), tf)
         k = np.flatnonzero((tr.buy <= i) & (tr.sell > i))
         out = {"sign": 0, "state": "none", "bar": str(bar)}
@@ -271,8 +300,14 @@ class Desk:
     def _ticket(self, key: str, sig: dict, res: dict, q: dict) -> dict:
         t, now, call = TESTERS[key], self.now(), sig["sign"] > 0
         tf, s = TIMEFRAMES[t["timeframe"]], clean_strategy(t["strategy"], TIMEFRAMES[t["timeframe"]])
-        expiry, strike = self.pick_option(q, expiry_days(key), call)
-        o = self.price_option(q, expiry, strike, call)
+        spread, low, iv = t.get("spread"), None, None
+        if spread:
+            call, iv = False, list(spread_vols(q["vxn"], spread))
+            expiry, strike, low = self.pick_spread(q, expiry_days(key), spread)
+        else:
+            expiry, strike = self.pick_option(q, expiry_days(key), call)
+        what = {"call": call, "expiry": str(expiry.date()), "strike": strike, "low": low}
+        o = self.price_trade(q, what, iv)
         n = size(self.worth(q), self.book["risk"], o["buy"], res["stop"])
         ex, both = s["exit"], s["side"] == "both"
         rules = [describe_condition(c if call or not both else mirror(c)) for c in ex["when"]]
@@ -286,12 +321,11 @@ class Desk:
         elif tf.intraday:
             steps, days, out_by, last = max(left, 1), 1, "at the next market open", True
         else:
-            days = int(min(tf.bars(ex["hold"], "") if ex["hold"] else MOST_DAYS, MOST_DAYS))
+            days = int(min(tf.bars(ex["hold"], "") if ex["hold"] else 10**6, most_days(key)))
             steps, last, out_by = 78, True, f"at the open {days} trading day{'s' if days > 1 else ''} later"
-        chances = odds(q["spot"], strike, call, o["buy"], o["iv"], float(np.sqrt(np.sum(r**2) * 252 / 21)), res["stop"],
-                       res["target"], steps, days, _years(expiry, now) * 365, night_share, last)
-        return {"id": uuid.uuid4().hex[:12], "made": self.clock(), "key": key, "name": t["name"], "call": call,
-                "expiry": str(expiry.date()), "strike": strike, "price": o["buy"], "mid": o["mid"], "iv": o["iv"],
+        chances = odds(q["spot"], strike, call, o["buy"], o["iv"][0], float(np.sqrt(np.sum(r**2) * 252 / 21)), res["stop"],
+                       res["target"], steps, days, _years(expiry, now) * 365, night_share, last, low=low, iv_low=o["iv"][-1])
+        return {"id": uuid.uuid4().hex[:12], "made": self.clock(), "key": key, "name": t["name"], **what, "price": o["buy"], "mid": o["mid"], "iv": o["iv"],
                 "source": o["source"], "spot": q["spot"], "stop": res["stop"], "target": res["target"],
                 "stop_price": o["buy"] * (1 - res["stop"] / 100),
                 "target_price": o["buy"] * (1 + res["target"] / 100) if res["target"] else None,
@@ -327,7 +361,8 @@ class Desk:
                 t, sig, res = TESTERS[key], self.signal(key), results[key]
                 row = {"rank": i + 1, "key": key, "checks": self.checks(key), "signal": sig, "result": res,
                        "sides": 2 if t["strategy"]["side"] == "both" else 1,
-                       **{k: t[k] for k in ("name", "idea", "source", "url", "record", "flaws", "timeframe")}}
+                       **{k: t[k] for k in ("name", "idea", "source", "url", "record", "flaws", "timeframe")},
+                       "execute": t.get("execute"), "trial": bool(t.get("trial"))}
                 if sig["state"] == "now" and not self._used(key, sig["bar"]):
                     row["ticket"] = self._ticket(key, sig, res, q)
                     self.tickets[row["ticket"]["id"]] = row["ticket"]
@@ -349,8 +384,8 @@ class Desk:
 
     def _mark(self, p: dict, q: dict) -> dict:
         """The option's price now. Its volatility follows Cboe's quote, or moves with the index."""
-        iv = p["iv"] * q["vxn"] / p["vxn"]
-        return self.price_option(q, _at(p["expiry"], 16), p["strike"], p["call"], iv, p["source"] == "cboe")
+        iv = [x * q["vxn"] / p["vxn"] for x in p["iv"]]
+        return self.price_trade(q, p, iv, p["source"] == "cboe")
 
     def worth(self, q: dict | None = None) -> float:
         """Cash plus what the open options would sell for (last seen price)."""
@@ -371,7 +406,7 @@ class Desk:
                 raise RuleError("The signal for this trade has passed. Look for trades again.")
             if t["contracts"] < 1:
                 raise RuleError("One contract would risk more than you allow for one trade.")
-            p = {**{k: t[k] for k in ("id", "key", "name", "call", "expiry", "strike", "contracts", "stop", "target",
+            p = {**{k: t[k] for k in ("id", "key", "name", "call", "expiry", "strike", "low", "contracts", "stop", "target",
                                       "signal_bar", "iv", "source")},
                  "status": "waiting", "confirmed": str(self.now())[:19], "price": None}
             self.book["positions"].append(p)
@@ -389,7 +424,9 @@ class Desk:
         if self._missed(p["key"], p["signal_bar"], q):
             self._drop(p, "The program was not running when this trade could be made")
             return
-        o = self.price_option(q, _at(p["expiry"], 16), p["strike"], p["call"], p["iv"] if p["source"] == "cboe" else None)
+        spread = TESTERS[p["key"]].get("spread")
+        iv = p["iv"] if p["source"] == "cboe" else list(spread_vols(q["vxn"], spread)) if spread else None
+        o = self.price_trade(q, p, iv)
         # The price moved since the ticket was made. Never risk more than allowed because of that.
         most = size(self.worth(), self.book["risk"], o["buy"], p["stop"])["contracts"]
         p["contracts"] = min(p["contracts"], most, int(self.book["cash"] // (100 * o["buy"])))
@@ -424,7 +461,7 @@ class Desk:
             return "End of the day"
         stock = self.finished(tf.key)
         since = stock.index > pd.Timestamp(p["signal_bar"])
-        most = MOST_DAYS * tf.day_bars
+        most = most_days(p["key"]) * tf.day_bars
         if since.sum() >= min(tf.bars(ex["hold"], "Time held") if ex["hold"] else most, most):
             return "Time limit"
         both = TESTERS[p["key"]]["strategy"]["side"] == "both"
@@ -457,7 +494,9 @@ class Desk:
             s = self.stock("1d")
             k = int(np.searchsorted(s.index, expiry.normalize(), side="right")) - 1
             at = q["spot"] if s.index[k] < expiry.normalize() else float(s.close[k])
-            self._sell(p, max((at - p["strike"]) * (1 if p["call"] else -1), 0.0), "Expired")
+            end = lambda strike: max((at - strike) * (1 if p["call"] else -1), 0.0)
+            low = p.get("low")
+            self._sell(p, p["strike"] - low - end(p["strike"]) + end(low) if low else end(p["strike"]), "Expired")
         elif q["open"]:
             p["last"] = self._mark(p, q)["sell"]
             why = self._why_sell(p, q, p["last"])

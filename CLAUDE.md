@@ -29,8 +29,8 @@ Conventions:
   depend on the strategy's results, and simulated trades must get exactly the same treatment.
 - trading/nasdaq.py holds strategies from published papers. Do not tune them on real prices; say what was
   simplified, and never present one as a firm's real strategy. Grade them against QQQ (market "nasdaq").
-- Options (analysis/options.py, options_desk.py, trading/nasdaq_options.py): bought calls and puts on QQQ only, never sold
-  short. Past option prices are modelled; always say so. Raise TRIED for every new strategy tested on Nasdaq prices,
+- Options (analysis/options.py, options_desk.py, trading/nasdaq_options.py): bought calls and puts on QQQ, never sold
+  alone. One exception, chosen by Brennan as a pretend-money trial: a put spread, whose loss is capped. Past option prices are modelled; always say so. Raise TRIED for every new strategy tested on Nasdaq prices,
   kept or not. Nothing is bought without the user confirming that ticket. Simulated and real histories must be priced
   the same way when compared with luck.
 - Conditions that have a direction need a mirror image (rules.mirror), for strategies that go both ways.
