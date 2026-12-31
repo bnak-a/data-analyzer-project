@@ -21,7 +21,10 @@ class Attempts:
 
     @staticmethod
     def _key(item: dict) -> str:
-        return json.dumps([sorted(Attempts._stocks(item)), item["timeframe"], item["strategy"]],
+        """Grading the same strategy against another market is a second chance to pass, so it is
+        another try. Tests from before there was a choice used the S&P 500."""
+        market = [item["market"]] if item.get("market", "sp500") != "sp500" else []
+        return json.dumps([sorted(Attempts._stocks(item)), item["timeframe"], item["strategy"], *market],
                           sort_keys=True)
 
     @staticmethod
@@ -33,10 +36,12 @@ class Attempts:
         """Tests that used any of these stocks, alone or in a group."""
         return [i for i in self.items if set(self._stocks(i)) & set(stocks)]
 
-    def tries(self, stocks: list[str], timeframe: str, strategy: dict) -> int:
+    def tries(self, stocks: list[str], timeframe: str, strategy: dict,
+              market: str = "sp500") -> int:
         """Different strategies tried on any of these stocks, counting this one. Testing the same one
         again, or with another trading cost, is not a new try."""
-        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy})
+        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy,
+                         "market": market})
         return self._count(new, stocks, strategy, "")
 
     def _searched(self, stocks: list[str], strategy: dict, since: str) -> int:
@@ -67,11 +72,13 @@ class Attempts:
         return max((self._seen_to(i) for i in self._on([stock]) if i.get("stage") == "final"
                     and TIMEFRAMES[i["timeframe"]].span == span), default=None)
 
-    def looks(self, stocks: list[str], timeframe: str, strategy: dict, since: str) -> int:
+    def looks(self, stocks: list[str], timeframe: str, strategy: dict, since: str,
+              market: str = "sp500") -> int:
         """Different strategies that have seen any of these stocks on or after the day `since`, counting
         this one. Practice stops before the locked days, but a test at another bar size, or one
         from before the final test existed, may have seen them."""
-        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy})
+        new = self._key({"stocks": stocks, "timeframe": timeframe, "strategy": strategy,
+                         "market": market})
         return self._count(new, stocks, strategy, since)
 
     def add(self, result: dict) -> None:
@@ -79,7 +86,8 @@ class Attempts:
                 **{k: result[k] for k in ("stock", "stocks", "timeframe", "strategy", "text", "cost", "stage",
                                           "seen_to")},
                 "label": result["verdict"]["label"], "title": result["verdict"]["title"],
-                "n": result["trades"]["n"], "net": result["trades"]["net"]}
+                "n": result["trades"]["n"], "net": result["trades"]["net"],
+                "market": result.get("market", "sp500")}
         found = self._searched(item["stocks"], item["strategy"], "")
         if found and item["stage"] == "practice":
             item["searched"] = found

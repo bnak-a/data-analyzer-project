@@ -35,12 +35,14 @@ from analysis.better import improve
 from analysis.demo_data import DEMOS
 from analysis.verdict import (MIN_DAYS, MIN_TRADES, Group, Stock, load_stock, lock_bar,
                               make_group, test_strategy)
+from trading.nasdaq import FUND, LARGEST, PRESETS
 from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard" / "app.html"
 LOG = HERE / "strategy_log" / "tests.json"
 SP500 = "SPY"  # a fund that holds the S&P 500; its daily prices here include dividends
+MARKETS = {"sp500": SP500, "nasdaq": FUND}  # whose moves are taken out of trades before grading
 MOST = 30      # stocks in one test
 KEEP = 600  # seconds to reuse downloaded prices
 
@@ -106,6 +108,9 @@ class Tester:
         cost = _number(ask.get("cost"), "Trading cost", 0, 10)
         strategy = clean_strategy(ask.get("strategy"), tf)
         final = ask.get("final") is True
+        market = ask.get("market") or "sp500"
+        if market not in MARKETS:
+            raise RuleError("Choose which market to grade against.")
         with self.lock:
             stock, left_out = self.stocks(tickers, tf)
             tickers = [s.name for s in stock.members]
@@ -120,20 +125,22 @@ class Tester:
             practice = lock_bar(stock, None if None in seen.values() else min(seen.values()))
             days = len(set(stock.dates[cut:]))
             fund, no_fund = self.sp500(ticker, tf)
+            # Not left out quietly if missing: that would grade the same rules another way.
+            bench = self.stock(FUND, tf) if market == "nasdaq" and ticker not in DEMOS else None
             if final:
                 if days < MIN_DAYS:
                     raise RuleError(self.closed(ticker_seen, seen_to, days))
-                tries = self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut])
+                tries = self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut], market)
                 result = test_strategy(stock, strategy, cost, tries, self.n_paths, start=cut,
-                                       sp500=fund)
+                                       sp500=fund, benchmark=bench)
             else:
-                tries = self.attempts.tries(tickers, tf.key, strategy)
+                tries = self.attempts.tries(tickers, tf.key, strategy, market)
                 result = test_strategy(stock.before(practice), strategy, cost, tries, self.n_paths,
-                                       sp500=fund)
+                                       sp500=fund, benchmark=bench)
                 hint = result["suggestion"] or {}
                 result["improve"] = improve(stock.before(practice), strategy, cost,
                                             result["verdict"]["needed"], hint.get("change"),
-                                            result["luck"]["spread"], fund)
+                                            result["luck"]["spread"], bench or fund)
                 if ticker in DEMOS:
                     result["improve"]["longer"] = None  # they have no hourly or daily prices
                 result["final"] = {
@@ -141,9 +148,9 @@ class Tester:
                     "start": stock.dates[cut] if days else None,
                     "need": MIN_TRADES, "why": self.closed(ticker_seen, seen_to, days),
                     "expect": round(result["trades"]["n"] * days / result["days"]),
-                    "others": self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut]) - 1
+                    "others": self.attempts.looks(tickers, tf.key, strategy, stock.dates[cut], market) - 1
                     if days else 0}
-            result["left_out"] = left_out
+            result["left_out"], result["market"] = left_out, market
             if result["money"]["sp500"] is None:
                 result["no_sp500"] = no_fund or (f"The S&P 500 has no prices at the same times as {stock.name}, "
                                                  "so they cannot be compared.")
@@ -194,6 +201,8 @@ def handler(tester: Tester):
                 return
             if self.path == "/":
                 self.reply(200, PAGE.read_bytes(), "text/html")
+            elif self.path == "/api/nasdaq":
+                self.reply(200, {"fund": FUND, "largest": LARGEST, "presets": list(PRESETS.values())})
             elif self.path == "/api/history":
                 self.reply(200, tester.attempts.items[::-1])
             else:
