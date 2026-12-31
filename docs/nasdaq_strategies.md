@@ -51,3 +51,5 @@ looked at.
   of stocks ([Khandani and Lo, 2008](https://nber.org/system/files/working_papers/w14465/w14465.pdf)).
   Beta is taken as 1 for the signal. The money shown is the stock's alone; the verdict takes out the
   Nasdaq's move, and does not charge for the hedge.
+- **The live trader checks every 5 minutes.** For Relative value the table above was made with hourly
+  checks, so live it will trade more often and its results are not directly comparable.
