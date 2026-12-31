@@ -44,7 +44,9 @@ Conventions:
 - Null paths and refinement paths come from simulation.HistoryModel (history-shaped GBM).
 - improve_cli.py keeps the last 30% of days as an exam that can be taken once. Do not look at
   those days for any other reason, and count every version tried.
-- Trading is pretend money only (paper_trade.py). Never add a broker connection or real orders
-  until Brennan asks for it (planned for later, once the program is refined).
+- Trading is pretend money only. Brennan asked on 2026-12-31 for a brokerage SIM account (trading/broker.py, Alpaca paper;
+  analysis/broker_desk.py). Only the sim address may be in the code. Real orders wait until Brennan asks for them.
+- Broker keys live in the user's home folder (broker.KEYS). Never read, print, log, commit or ask for them.
+- Every order's name is saved before it is sent, and a lost answer is looked up by that name, never sent again.
 - Mark placeholder choices with "GUESS" in comments.
 - Run tests with `python -m pytest -q` (needs requirements.txt installed).

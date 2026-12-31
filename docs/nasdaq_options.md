@@ -94,6 +94,12 @@ trading days.
 - **Live stops differ from tested ones.** The desk checks every 20 seconds while the program runs. The tests only see bar
   closes, once a day for daily strategies. Live, more trades hit the stop and they lose less beyond it.
 - **The program must be running.** If it is closed, nothing sells at the stop.
+- **On a brokerage sim account:** prices, balance and fills come from the broker (see README). Signals still come from Yahoo's
+  bars, because the tests used them. A stop must be crossed at two looks in a row (20 seconds apart), so one odd quote does not
+  sell. Trades are closed on the morning of the expiry day at the latest, so they never turn into shares there. An early
+  assignment of the put that was sold is possible; the trade is then marked for you to check. Sim fills are kinder than real ones.
+- **How good are the modelled prices?** For every sim trade the desk keeps the broker's price next to the one the past tests
+  assume, and the page shows the average gap. A large gap means the past results are off by about as much.
 - **Quotes:** Cboe's free option quotes are about 15 minutes old. The desk takes the volatility and the gap between buyers
   and sellers from them, and applies both to QQQ's latest price. If they cannot be reached, it estimates the price
   from VXN and says so. Cboe refused the download from the cloud computer this was built on, so this part has only been

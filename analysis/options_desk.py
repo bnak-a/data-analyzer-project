@@ -12,7 +12,8 @@ One difference from the tests: here stops and targets are checked every 20 secon
 tests only see bar closes, once a day for the strategies that hold for days. So live, more trades hit
 their stop, and they lose less beyond it.
 
-There is no broker connection here and nothing can place a real order.
+Here the account is made up too, and nothing is sent anywhere. analysis/broker_desk.py does the same on a
+brokerage's sim account.
 """
 
 from __future__ import annotations
@@ -364,8 +365,11 @@ class Desk:
                        **{k: t[k] for k in ("name", "idea", "source", "url", "record", "flaws", "timeframe")},
                        "execute": t.get("execute"), "trial": bool(t.get("trial"))}
                 if sig["state"] == "now" and not self._used(key, sig["bar"]):
-                    row["ticket"] = self._ticket(key, sig, res, q)
-                    self.tickets[row["ticket"]["id"]] = row["ticket"]
+                    try:
+                        row["ticket"] = self._ticket(key, sig, res, q)
+                        self.tickets[row["ticket"]["id"]] = row["ticket"]
+                    except (NoQuotes, RuleError) as err:  # no trade from this one, the others go on
+                        row["no_ticket"] = str(err)
                 rows.append(row)
             proven = [r["result"]["verdict"]["label"] == "promising" for r in rows]
             return {"when": str(self.now())[:16], "open": q["open"], "spot": q["spot"], "vxn": 100 * q["vxn"],
@@ -414,6 +418,7 @@ class Desk:
                 self._try_fill(p, q)
             except Exception:  # an error message must mean that nothing was bought
                 self.book["positions"].remove(p)
+                self._write(self.file, self.book)
                 raise
             self._write(self.file, self.book)
             return p
@@ -429,14 +434,23 @@ class Desk:
         o = self.price_trade(q, p, iv)
         # The price moved since the ticket was made. Never risk more than allowed because of that.
         most = size(self.worth(), self.book["risk"], o["buy"], p["stop"])["contracts"]
-        p["contracts"] = min(p["contracts"], most, int(self.book["cash"] // (100 * o["buy"])))
+        p["contracts"] = min(p["contracts"], most, int(self._spare() // (100 * o["buy"])))
         if p["contracts"] < 1:
             self._drop(p, "The option became too expensive for the risk you allow")
             return
-        p.update(status="open", opened=str(self.now())[:19], price=o["buy"], iv=o["iv"], vxn=q["vxn"], spot=q["spot"],
-                 last=o["sell"], source=o["source"], stop_price=o["buy"] * (1 - p["stop"] / 100),
-                 target_price=o["buy"] * (1 + p["target"] / 100) if p["target"] else None)
+        p.update(iv=o["iv"], vxn=q["vxn"], spot=q["spot"], source=o["source"], last=o["sell"])
+        self._enter(p, o)
+
+    def _spare(self) -> float:
+        return self.book["cash"]
+
+    def _enter(self, p: dict, o: dict) -> None:
+        self._opened(p, o["buy"])
         self.book["cash"] -= 100 * p["contracts"] * p["price"]
+
+    def _opened(self, p: dict, price: float) -> None:
+        p.update(status="open", opened=str(self.now())[:19], price=price, stop_price=price * (1 - p["stop"] / 100),
+                 target_price=price * (1 + p["target"] / 100) if p["target"] else None)
 
     def _drop(self, p: dict, why: str) -> None:
         self.book["positions"].remove(p)
@@ -444,10 +458,16 @@ class Desk:
 
     def _sell(self, p: dict, price: float, why: str) -> None:
         self.book["cash"] += 100 * p["contracts"] * price
+        self._finish(p, price, why)
+
+    def _finish(self, p: dict, price: float, why: str) -> None:
         self.book["positions"].remove(p)
         self.book["closed"].append({**p, "status": "closed", "sold": price, "why": why, "closed": str(self.now())[:19],
                                     "profit": 100 * p["contracts"] * (price - p["price"]),
                                     "net": 100 * (price / p["price"] - 1)})
+
+    def _leave(self, p: dict, q: dict, price: float, why: str) -> None:
+        self._sell(p, price, why)
 
     def _why_sell(self, p: dict, q: dict, price: float) -> str | None:
         if price <= p["stop_price"]:
@@ -490,18 +510,22 @@ class Desk:
         if p["status"] == "waiting":
             return self._try_fill(p, q)
         expiry = _at(p["expiry"], 16)
-        if self.now() >= expiry:  # settled at what it was worth when it expired
-            s = self.stock("1d")
-            k = int(np.searchsorted(s.index, expiry.normalize(), side="right")) - 1
-            at = q["spot"] if s.index[k] < expiry.normalize() else float(s.close[k])
-            end = lambda strike: max((at - strike) * (1 if p["call"] else -1), 0.0)
-            low = p.get("low")
-            self._sell(p, p["strike"] - low - end(p["strike"]) + end(low) if low else end(p["strike"]), "Expired")
+        if self.now() >= expiry:
+            self._sell(p, self._settled(p, q), "Expired")
         elif q["open"]:
             p["last"] = self._mark(p, q)["sell"]
             why = self._why_sell(p, q, p["last"])
             if why:
-                self._sell(p, p["last"], why)
+                self._leave(p, q, p["last"], why)
+
+    def _settled(self, p: dict, q: dict) -> float:
+        """What it was worth when it expired."""
+        s, day = self.stock("1d"), pd.Timestamp(p["expiry"])
+        k = int(np.searchsorted(s.index, day, side="right")) - 1
+        at = q["spot"] if s.index[k] < day else float(s.close[k])
+        end = lambda strike: max((at - strike) * (1 if p["call"] else -1), 0.0)
+        low = p.get("low")
+        return p["strike"] - low - end(p["strike"]) + end(low) if low else end(p["strike"])
 
     def close(self, trade: str) -> dict:
         with self.lock:
@@ -514,7 +538,7 @@ class Desk:
             elif not q["open"]:
                 raise RuleError("The market is closed. Options can only be sold from 9:30 to 16:00 New York time.")
             else:
-                self._sell(p, self._mark(p, q)["sell"], "You closed it")
+                self._leave(p, q, self._mark(p, q)["sell"], "You closed it")
             self._write(self.file, self.book)
             return self.status()
 
@@ -523,7 +547,7 @@ class Desk:
         return {"start": self.book["start"], "risk": self.book["risk"], "cash": self.book["cash"],
                 "worth": self.worth(), "positions": self.book["positions"], "closed": self.book["closed"][::-1],
                 "n": len(done), "wins": sum(c["net"] > 0 for c in done),
-                "average": float(np.mean([c["net"] for c in done])) if done else None}
+                "average": float(np.mean([c["net"] for c in done])) if done else None, "broker": None}
 
 
 def keep_watching(desk: Desk, every: float = 20) -> None:

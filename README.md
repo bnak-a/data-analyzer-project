@@ -427,6 +427,24 @@ on trial with pretend money.
 4. **Nothing is bought until you confirm.** The trade is then watched every 20 seconds and sold at the stop, the target or
    the time limit. Keep the program running. Trades survive a restart (`options_log/`, not committed).
 
+### On a brokerage sim account
+
+The desk can trade on a sim account at Alpaca (they call it a paper account; it is free). It then uses that account's option prices,
+balance and orders instead of made-up ones.
+
+1. Sign up at https://alpaca.markets, open the Paper account and create API keys there.
+2. On your own computer run `python broker_setup.py` and type the two keys. They are checked, then saved in your home folder,
+   outside this project. Never put them in the project, on GitHub or in a chat.
+3. Start `python app.py` again. The page now says trades go to your sim account. `python broker_setup.py --remove` undoes it.
+
+Only the sim address is in the code, so it cannot touch real money. A trade is an order that may fill late, partly or not at all:
+after a minute without a fill, a buying order is cancelled and a closing order is replaced by one at the market's price. If your
+broker's records do not match the program's, the trade is marked and left alone until you have looked. The stop is kept by this program,
+not by the broker, so **keep the program running**. The connection was tested on a made-up broker that answers as Alpaca's
+documentation describes. It has not yet been tried on a real sim account.
+
+`trading/broker.py` talks to Alpaca, `analysis/broker_desk.py` follows the orders.
+
 `trading/nasdaq_options.py` has the strategies, `analysis/options.py` the option test, `analysis/options_desk.py` the
 live part. `docs/nasdaq_options.md` has the method, the results and what to be careful about. Past option prices are
 modelled, not real.

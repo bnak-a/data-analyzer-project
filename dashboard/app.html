@@ -67,9 +67,9 @@ summary{cursor:pointer}
 <body><main>
 <section class="card" id="desk">
  <h2 style="font-size:20px">Nasdaq options, right now</h2>
- <p class="soft">Runs 12 strategies on fresh prices, ranks them, and says whether it is a good time to buy a call or a put on QQQ, the fund that holds the Nasdaq-100. Pretend money only. Nothing is bought until you confirm it.</p>
+ <p class="soft">Runs 12 strategies on fresh prices, ranks them, and says whether it is a good time to buy a call or a put on QQQ, the fund that holds the Nasdaq-100. <span id="d_where">Pretend money only.</span> Nothing is bought until you confirm it.</p>
  <div class="row" style="margin-top:12px"><button class="go" type="button" id="find">Look for trades now</button>
-  <label class="opt"><span class="word">Pretend account $</span><input type="number" id="d_start" min="1000" step="1000" style="width:110px"></label>
+  <label class="opt" id="d_size"><span class="word">Pretend account $</span><input type="number" id="d_start" min="1000" step="1000" style="width:110px"></label>
   <label class="opt"><span class="word">Risk per trade</span><input type="number" id="d_risk" min="0.1" max="10" step="any"><span class="word">%</span></label>
   <span class="soft" id="d_busy" role="status"></span></div>
  <p class="error" id="d_error" role="alert" hidden></p>
@@ -312,6 +312,8 @@ async function loadHistory(){
 
 // ---- options desk ----
 const cash=x=>x.toLocaleString('en-US',{style:'currency',currency:'USD'}),NY='New York time';
+let SIM=null; // the brokerage sim account, or null for the pretend account
+const fake=()=>SIM?'sim money':'pretend money';
 const LABEL={promising:'Promising, not proven',unsure:'Not enough trades to tell',fails:'Loses or no better than luck'};
 const contract=t=>`QQQ ${t.expiry} $${t.strike}${t.low?`/$${t.low} put spread`:t.call?' call':' put'}`;
 const label=x=>x.trial&&x.result.verdict.label!=='fails'?'On trial, not proven':LABEL[x.result.verdict.label];
@@ -330,15 +332,15 @@ function ticketCard(x){
   ['Most you can lose','if the price jumps past the stop',n?'−'+cash(all):'n/a']].map(tr))}
  <p style="margin-top:10px"><b>Get out</b> ${t.low?`${esc(t.out_by)}. There is no stop, because the second put caps the loss.`:`at the stop${t.target?', at the target':''}${t.out_when.map(w=>', when '+esc(w)).join('')}, or ${esc(t.out_by)}, whichever is first.`} The program does this while it is running.</p>
  <p class="small soft" style="margin-top:6px">If the strategy knows nothing, simulations of this trade make money ${(100*c.profit).toFixed(0)}% of the time${t.low?'':`, hit the stop ${(100*c.stop).toFixed(0)}%`}${c.target==null?'':`, reach the target ${(100*c.target).toFixed(0)}%`}, and average ${pct(c.average,1)}.
- ${t.source==='cboe'?'Priced from Cboe quotes, moved to QQQ’s latest price.':'This price is an estimate from the Nasdaq volatility index, because real option quotes were not available.'}</p>
+ ${t.source==='broker'?'Priced from your sim account’s quotes. On Alpaca’s free plan those are its “indicative” quotes: close to the market, not exact.':t.source==='cboe'?'Priced from Cboe quotes, moved to QQQ’s latest price.':'This price is an estimate from the Nasdaq volatility index, because real option quotes were not available.'}</p>
  <ul class="small">${x.flaws.map(f=>`<li>${esc(f)}</li>`).join('')}</ul>
- ${n?`<div class="row" style="margin-top:12px"><button class="go" type="button" data-confirm="${t.id}">${t.open_now?'Confirm with pretend money':'Confirm for the next market open (pretend money)'}</button><span class="soft small">Good for 5 minutes.</span></div>`
+ ${n?`<div class="row" style="margin-top:12px"><button class="go" type="button" data-confirm="${t.id}">${t.open_now?(SIM?'Send the order to my sim account':'Confirm with pretend money'):`Confirm for the next market open (${fake()})`}</button><span class="soft small">Good for 5 minutes.</span></div>`
  :`<p class="note small">Too big for your account: one contract ${t.low?'':`costs ${cash(t.one_costs)} and `}risks ${cash(t.one_risks)}${t.low?'':' at the stop'}. You allow ${cash(t.allowed)} of risk and ${cash(t.most_paid)} of cost per trade. This trade needs an account of about ${usd(t.needs)}.</p>`}</div>`}
 function pickCard(x){
  const r=x.result,s=x.signal.state;
  return `<div class="card"><p class="small soft">Number ${x.rank}</p><h2>${esc(x.name)}</h2><p class="tag ${r.verdict.label}">${label(x)}</p>
  <p class="small">${esc(x.idea)}</p><p class="small"><b>Past result:</b> ${evidence(r)}.</p>
- <p class="small"><b>Now:</b> ${x.ticket?'signal, see above':s==='late'?'its last signal came too long ago to follow':s==='now'?'you already traded this signal':'no signal'}. Look again ${esc(x.checks)} (${NY}).</p>
+ <p class="small"><b>Now:</b> ${x.ticket?'signal, see above':s==='late'?'its last signal came too long ago to follow':s==='now'?(x.no_ticket?'signal, but no trade. '+esc(x.no_ticket):'you already traded this signal'):'no signal'}. Look again ${esc(x.checks)} (${NY}).</p>
  <p class="small"><b>How to trade it:</b> ${x.execute?esc(x.execute):`buy an at-the-money call when it says up${x.sides>1?' and a put when it says down':''}, stop at ${r.stop}% down${r.target?`, target ${r.target}% up`:', no target'}`}.</p>
  <div class="small"><b>Flaws</b><ul>${x.flaws.map(f=>`<li>${esc(f)}</li>`).join('')}</ul></div>
  <p class="small soft">${esc(x.record)} <a href="${esc(x.url)}" target="_blank" rel="noopener" style="color:var(--s1)">Source</a></p></div>`}
@@ -347,7 +349,7 @@ function showFound(f){
  $('d_found').innerHTML=`<div class="now${f.good?' good':''}" role="status"><h2>${f.good?'A trade worth considering':'Not a good time to trade'}</h2><p>${f.good?'A strategy with enough evidence has a signal now. It can still lose.':f.proven?'The strategies with enough evidence have no signal right now. Look again at the times below.':`None of the ${f.testers.length} strategies has shown that it makes money with options, after trying ${f.tried} versions in all. The best choice is to stay out.`}</p></div>
  <p class="soft small" style="margin-top:12px">${f.when} ${NY}. QQQ ${cash(f.spot)}. The options market expects swings of ${f.vxn.toFixed(0)}% a year. The market is ${f.open?'open':'closed'}. Took ${f.seconds.toFixed(0)} seconds.</p>
  ${good.map(ticketCard).join('')}
- ${weak.length?`<details style="margin-top:14px"><summary>Practice anyway: ${weak.length} weak signal${weak.length>1?'s':''} (pretend money)</summary><p class="small soft" style="margin-top:6px">These are not recommendations. Following them with pretend money shows whether a strategy does better than its past.</p>${weak.map(ticketCard).join('')}</details>`:good.length?'':'<p class="soft" style="margin-top:14px">No strategy has a signal right now, not even a weak one.</p>'}
+ ${weak.length?`<details style="margin-top:14px"><summary>Practice anyway: ${weak.length} weak signal${weak.length>1?'s':''} (${fake()})</summary><p class="small soft" style="margin-top:6px">These are not recommendations. Following them with ${fake()} shows whether a strategy does better than its past.</p>${weak.map(ticketCard).join('')}</details>`:good.length?'':'<p class="soft" style="margin-top:14px">No strategy has a signal right now, not even a weak one.</p>'}
  <h2 style="margin-top:22px">Top 3 by evidence so far</h2><div class="pick3">${f.testers.slice(0,3).map(pickCard).join('')}</div>
  <details style="margin-top:14px"><summary>All ${f.testers.length} strategies</summary>${table(['Strategy','Verdict','Past trades','Average, after costs','Could be luck','Stop','Target','Now'],f.testers.map(x=>tr([esc(x.name),label(x),x.result.n,pct(x.result.net,1),(100*x.result.p).toFixed(0)+'%',x.result.stop<100?x.result.stop+'%':'none',x.result.target?x.result.target+'%':'none',x.ticket?(x.ticket.low?'Put spread':x.ticket.call?'Call':'Put'):'–'])))}
  <p class="small soft" style="margin-top:8px">Averages are a share of the money at risk: the price paid, or the most a spread can lose. Past option prices are modelled from QQQ and the Nasdaq volatility index, because real ones are not free. “Could be luck” must be under ${(5/f.tried).toFixed(3)}% to count, because so many were tried.</p></details>`;
@@ -355,15 +357,18 @@ function showFound(f){
 async function act(path,body,b,then){
  b.disabled=true;$('d_error').hidden=true;
  try{await api(path,body);then&&then();await loadDesk()}catch(e){$('d_error').textContent=e.message;$('d_error').hidden=false;$('d_error').scrollIntoView({block:'center'});b.disabled=false}}
+const STATE={waiting:'waits for the open',buying:'order sent, not filled yet',selling:'closing order sent'};
 function showDesk(a){
+ SIM=a.broker;$('d_size').hidden=!!SIM;
+ $('d_where').textContent=SIM?`Trades go to your ${SIM.name} ${SIM.number}. It is a practice account, no real money.`:'Pretend money only.';
  if(document.activeElement!==$('d_start'))$('d_start').value=a.start;if(document.activeElement!==$('d_risk'))$('d_risk').value=a.risk;
  $('d_start').disabled=!!(a.positions.length||a.closed.length);
- const gain=p=>p.status==='waiting'?'waits for the open':`${pct(100*(p.last/p.price-1),1)}`;
- $('d_open').innerHTML=!a.positions.length&&!a.closed.length?'':`<p style="margin-top:14px"><b>Pretend account: ${cash(a.worth)}</b> <span class="soft">(${a.worth<a.start?'−':'+'}${cash(Math.abs(a.worth-a.start))} since the start${a.n?`; ${a.wins} of ${a.n} trades won, average ${pct(a.average,1)}`:''}${a.n&&a.n<30?'; too few to judge':''})</span></p>
- ${a.positions.length?`<p class="small soft">Keep this program running while a trade is open. It checks the stop every 20 seconds.</p>`+table(['Open trades','Contracts','At risk','Worth now','Stop','Target','Result',''],a.positions.map(p=>tr([`${contract(p)}<br><span class="soft">${esc(p.name)}</span>`,p.contracts,...(p.status==='waiting'?['–','–','–','–']:[cash(p.price),cash(p.last),p.stop<100?cash(p.stop_price):'none',p.target_price?cash(p.target_price):'none']),gain(p),`<button type="button" data-close="${p.id}">${p.status==='waiting'?'Cancel':'Sell now'}</button>`]))):''}
+ const gain=p=>p.status==='problem'?`<b class="error">${esc(p.problem)}</b>`:STATE[p.status]||pct(100*(p.last/p.price-1),1),bare=p=>p.price==null;
+ $('d_open').innerHTML=!SIM&&!a.positions.length&&!a.closed.length?'':`${SIM&&SIM.error?`<p class="error">${esc(SIM.error)} The numbers below are the last ones seen, and open trades are not being watched.</p>`:''}<p style="margin-top:14px"><b>${SIM?'Sim account':'Pretend account'}: ${cash(a.worth)}</b> <span class="soft">(${a.worth<a.start?'−':'+'}${cash(Math.abs(a.worth-a.start))} since the start${a.n?`; ${a.wins} of ${a.n} trades won, average ${pct(a.average,1)}`:''}${a.n&&a.n<30?'; too few to judge':''})</span></p>${SIM&&SIM.model_off!=null?`<p class="small soft">The option prices the past tests assume were ${Math.abs(SIM.model_off).toFixed(1)}% ${SIM.model_off>0?'lower':'higher'} than your broker’s, on average, when these trades were made.</p>`:''}
+ ${a.positions.length?`<p class="small soft">Keep this program running while a trade is open. It checks the stop every 20 seconds${SIM?'. Your broker does not know the stop':''}.</p>`+table(['Open trades','Contracts','At risk','Worth now','Stop','Target','Result',''],a.positions.map(p=>tr([`${contract(p)}<br><span class="soft">${esc(p.name)}</span>`,p.contracts,...(bare(p)?['–','–','–','–']:[cash(p.price),cash(p.last),p.stop<100?cash(p.stop_price):'none',p.target_price?cash(p.target_price):'none']),gain(p),`<button type="button" data-close="${p.id}">${p.status==='problem'?'I checked, stop tracking it':p.status==='waiting'||p.status==='buying'?'Cancel':p.low?'Close now':'Sell now'}</button>`]))):''}
  ${a.closed.length?`<details style="margin-top:10px"><summary>Finished trades (${a.closed.length})</summary>${table(['Trade','Closed','At risk','Got back','Profit','Why'],a.closed.map(p=>tr([`${contract(p)}<br><span class="soft">${esc(p.name)}</span>`,p.closed.slice(0,16),...(p.status==='cancelled'?['–','–','–']:[cash(p.price),cash(p.sold),(p.profit<0?'−':'+')+cash(Math.abs(p.profit))]),esc(p.why)])))}</details>`:''}`;
  $('d_open').querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>act('/api/options/close',{id:b.dataset.close},b))}
-async function loadDesk(){try{showDesk(await api('/api/options'))}catch{}}
+async function loadDesk(){try{showDesk(await api('/api/options'))}catch(e){if(!$('d_open').innerHTML)$('d_open').innerHTML=`<p class="error">${esc(e.message)}</p>`}}
 $('find').onclick=async()=>{const b=$('find');b.disabled=true;$('d_error').hidden=true;$('d_busy').textContent='Running all 12 strategies. The first time each day takes about 20 seconds…';
  try{const f=await api('/api/options/find',{risk:$('d_risk').value,...($('d_start').disabled?{}:{start:$('d_start').value})});showFound(f);showDesk(f.account)}
  catch(e){$('d_error').textContent=e.message;$('d_error').hidden=false}finally{b.disabled=false;$('d_busy').textContent=''}};
