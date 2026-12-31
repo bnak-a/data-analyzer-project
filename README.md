@@ -439,8 +439,8 @@ balance and orders instead of made-up ones.
 
 Only the sim address is in the code, so it cannot touch real money. A trade is an order that may fill late, partly or not at all:
 after a minute without a fill, a buying order is cancelled and a closing order is replaced by one at the market's price. If your
-broker's records do not match the program's, the trade is marked and left alone until you have looked. The stop is kept by this program,
-not by the broker, so **keep the program running**. The connection was tested on a made-up broker that answers as Alpaca's
+broker's records do not match the program's, the trade is marked and left alone until you have looked. For calls and puts a stop order also waits at the broker, so the stop works while the program is off. The other
+exits (target, time limit, end of the day) and put spreads need the program, so **keep it running** while a trade is open. The connection was tested on a made-up broker that answers as Alpaca's
 documentation describes. First run on a real sim account:
 2026-12-31, four trades, every order filled and matched, closed the same day (`docs/nasdaq_options.md`).
 

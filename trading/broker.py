@@ -155,14 +155,18 @@ class Alpaca:
         price = o.get("filled_avg_price")
         return Order(o["id"], o["status"], int(float(o.get("filled_qty") or 0)), float(price) if price else None, legs)
 
-    def send(self, name: str, legs: list[tuple[str, str]], contracts: int, limit: float | None) -> Order:
+    def send(self, name: str, legs: list[tuple[str, str]], contracts: int, limit: float | None,
+             stop: float | None = None) -> Order:
         """Send one order, good for today. `legs` is [(symbol, intent)], intent such as "buy_to_open". `limit` is per
-        share, and negative when money comes in; None takes the market's price. `name` is ours and unique, so that
-        an order can be found again if the answer to this gets lost."""
+        share, and negative when money comes in; None takes the market's price. With `stop`, one option is sold at the
+        market's price once it falls to that, and the order stays at the broker until then. `name` is ours and unique,
+        so that an order can be found again if the answer to this gets lost."""
         body = {"qty": str(contracts), "type": "market" if limit is None else "limit", "time_in_force": "day",
                 "client_order_id": name}
         if limit is not None:
             body["limit_price"] = f"{limit:.2f}"
+        if stop is not None:
+            body |= {"type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "gtc"}
         side = lambda intent: intent.split("_")[0]
         if len(legs) == 1:
             body |= {"symbol": legs[0][0], "side": side(legs[0][1]), "position_intent": legs[0][1]}

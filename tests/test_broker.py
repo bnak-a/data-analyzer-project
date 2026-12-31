@@ -26,6 +26,7 @@ class FakeAlpaca:
     def __init__(self, tape):
         self.tape, self.mode, self.level, self.equity = tape, "fill", 3, 200_000.0
         self.orders, self.held, self.sent, self.down, self.off = {}, {}, [], False, {}
+        self.stops, self.no_stops, self.slow_cancel = [], False, False
 
     def quote(self, symbol):
         day, strike, call = read_symbol(symbol, "QQQ")
@@ -71,14 +72,26 @@ class FakeAlpaca:
         if method == "DELETE":
             if o["status"] in ("filled", "canceled"):
                 self.error(422, "order is not cancelable")
-            o["status"] = "canceled"
+            o["status"] = "new" if self.slow_cancel else "canceled"
+            self.slow_cancel = False
             return None
         return o
 
     def post(self, body):
         if self.mode == "refuse":
             self.error(403, "insufficient options buying power")
-        self.sent.append(body)
+        n = int(body["qty"])
+        if body.get("position_intent") == "sell_to_close":  # contracts set aside for one order cannot be sold by another
+            aside = sum(int(o["body"]["qty"]) - int(o["filled_qty"]) for o in self.orders.values() if o["status"] in (
+                "new", "partially_filled") and o["body"].get("position_intent") == "sell_to_close"
+                and o["body"]["symbol"] == body["symbol"])
+            if self.held.get(body["symbol"], 0) - aside < n:
+                self.error(403, "insufficient qty available")
+        if body["type"] == "stop":
+            if self.no_stops:
+                self.error(422, "stop orders are off")
+            assert body["time_in_force"] == "gtc"
+        (self.stops if body["type"] == "stop" else self.sent).append(body)
         if self.mode != "gone":
             assert body["client_order_id"] not in self.orders  # nothing is ever sent twice
             self.orders[body["client_order_id"]] = o = {
@@ -93,6 +106,8 @@ class FakeAlpaca:
         if o["status"] != "new" or (self.mode == "wait" and b["type"] == "limit"):
             return o
         n = int(b["qty"])
+        if b["type"] == "stop" and self.quote(b["symbol"])[0] > float(b["stop_price"]):
+            return o
         if self.mode == "part" and b["type"] == "limit" and n > 1:
             n, o["status"] = n // 2, "partially_filled"
         else:
@@ -130,7 +145,60 @@ def bought(sim, key="first-hour", when=FAR):
     return desk, t, desk.confirm(t["id"])
 
 
-def test_call_from_confirm_to_stop(sim):
+def stopped(sim, desk):
+    """A trade that is open with its stop at the broker."""
+    later(sim, desk, "2026-03-11 10:31:20")
+    p = json.loads(json.dumps(desk.status()["positions"][0]))
+    assert p["guard"] and len(sim.stops) == 1 and int(sim.stops[0]["qty"]) == p["contracts"]
+    assert float(sim.stops[0]["stop_price"]) == pytest.approx(p["price"] * (1 - p["stop"] / 100), abs=0.01)
+    return p
+
+
+def test_stop_works_while_the_program_is_off(sim):
+    desk, *_ = bought(sim)
+    p = stopped(sim, desk)
+    sim.tape.jumps.append(("2026-03-11 10:55", -12))
+    go(sim.tape, "2026-03-11 11:00")
+    sim.fill(sim.orders[p["guard"]["name"]])  # at the broker, with nobody watching
+    assert not any(sim.held.values())
+    s = later(sim, sim.desk(), "2026-03-11 19:00")  # noticed also when the market is closed
+    done = s["closed"][0]
+    assert not s["positions"] and done["why"] == "Stop loss" and done["profit"] < 0 and len(sim.sent) == 1
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_stop_is_cancelled_before_another_exit(sim, slow):
+    desk, *_ = bought(sim)
+    p = stopped(sim, desk)
+    sim.slow_cancel = slow
+    desk.close(p["id"])
+    assert len(sim.sent) == (1 if slow else 2)  # never while the stop may still sell
+    for when in ("10:32", "10:32:20", "10:32:40"):
+        s = later(sim, desk, f"2026-03-11 {when}")
+    assert sim.orders[p["guard"]["name"]]["status"] == "canceled" and len(sim.sent) == 2
+    assert s["closed"][0]["why"] == "You closed it" and not any(sim.held.values())
+
+
+def test_stop_that_sells_during_another_exit(sim):
+    """The cancel comes too late: the stop sold everything, so nothing else may be sold."""
+    desk, *_ = bought(sim)
+    p = stopped(sim, desk)
+    sim.tape.jumps.append(("2026-03-11 10:55", -12))
+    go(sim.tape, "2026-03-11 11:00")
+    s = desk.close(p["id"])
+    assert len(sim.sent) == 1 and not s["positions"] and s["closed"][0]["why"] == "Stop loss"
+
+
+def test_lost_stop_is_placed_again(sim):
+    desk, *_ = bought(sim)
+    p = stopped(sim, desk)
+    sim.orders[p["guard"]["name"]]["status"] = "canceled"  # by hand, at the broker
+    later(sim, desk, "2026-03-11 10:32")
+    assert len(sim.stops) == 2 and desk.status()["positions"][0]["guard"]["name"] != p["guard"]["name"]
+
+
+def test_call_from_confirm_to_the_programs_own_stop(sim):
+    sim.no_stops = True
     go(sim.tape, FAR)
     desk = sim.desk()
     t = ticket(desk.find(), "first-hour")
@@ -164,6 +232,7 @@ def test_put_spread_both_ways(sim):
     assert [x["position_intent"] for x in sent["legs"]] == ["sell_to_open", "buy_to_open"]
     assert p["price"] == pytest.approx(p["strike"] - p["low"] + float(sent["limit_price"]), abs=0.011)
     assert sorted(sim.held.values()) == [-p["contracts"], p["contracts"]]
+    assert not sim.stops  # the second put caps the loss
     later(sim, desk, "2026-03-24 09:31")
     s = later(sim, desk, "2026-03-24 09:31:20")
     assert float(sim.sent[1]["limit_price"]) > 0

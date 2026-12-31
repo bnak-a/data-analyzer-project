@@ -5,9 +5,15 @@ that an order is a request: it can fill late, in part or not at all, and the ans
 
   waiting   confirmed by the user, market closed
   buying    an order is out at the price asked for. After PATIENCE seconds the rest is cancelled
-  open      as many contracts as really filled, at the price really paid
+  open      as many contracts as really filled, at the price really paid. A stop order for them waits at the broker,
+            so the stop also works while this program is off
   selling   an order is out at the price offered. After PATIENCE seconds it is replaced by one at the market's price
   problem   the broker's records do not match ours. Nothing more is sent for it until the user has looked
+
+The broker cannot tie a stop to another exit for options, and it sets the contracts aside for the stop. So before any other
+exit the stop is cancelled, and nothing is sent until the broker says it is gone: it may have sold in the meantime. The
+program still checks the stop itself. That covers a stop the broker refused, and Alpaca does not say what sets one off for
+options. Spreads have no stop: the second put caps the loss.
 
 Every order has a name that is saved before it is sent. If the program stops at the worst moment, or the answer is
 lost, the order is looked up by that name instead of being sent twice.
@@ -150,6 +156,67 @@ class BrokerDesk(Desk):
         except Exception:  # no clear answer, so it may have arrived: _follow finds out
             pass
 
+    # ---- the stop that waits at the broker ----
+    def _protect(self, p: dict) -> None:
+        """Leave a stop order at the broker for what this trade holds. Its name is saved first, like any order's."""
+        if p.get("low") or p["stop"] >= 100 or p.get("guard") or p.get("leaving") or p.get("unguarded", 0) >= REFUSALS:
+            return
+        p["guards"] = p.get("guards", 0) + 1
+        n = p.get("left", p["contracts"])
+        p["guard"] = {"name": f"{p['id']}-s{p['guards']}", "contracts": n, "sent": self.clock()}
+        self._write(self.file, self.book)
+        try:
+            self.broker.send(p["guard"]["name"], [(self._symbols(p)[0], "sell_to_close")], n, None,
+                             stop=max(p["stop_price"], 0.01))
+        except Refused:
+            self._unguard(p)
+        except Exception:  # no clear answer: _guard_clear finds out
+            pass
+
+    @staticmethod
+    def _unguard(p: dict) -> None:
+        p.pop("guard")
+        p["unguarded"] = p.get("unguarded", 0) + 1
+
+    def _guard_clear(self, p: dict) -> bool:
+        """See what became of the stop. True if the trade can be looked at further: the stop still waits or is gone.
+        False if it is selling, or must go first because the trade is being closed another way."""
+        g = p.get("guard")
+        if not g:
+            return True
+        order = self.broker.find(g["name"])
+        if order is None:
+            if self.clock() - g["sent"] <= PATIENCE:
+                return False
+            self._unguard(p)
+            return True
+        if not order.over:
+            if p.get("leaving"):
+                self.broker.cancel(order)
+                return False
+            return not order.filled
+        if not order.filled:
+            self._unguard(p) if not p.get("leaving") else p.pop("guard")
+            return True
+        if order.price is None:
+            self._trouble(p, "The broker filled an order without giving its price. Look at your account there.")
+            return False
+        p.pop("guard")
+        p["leaving"] = "Stop loss"
+        return not self._sold(p, order.filled, order.price, g["contracts"])
+
+    def _sold(self, p: dict, filled: int, price: float | None, of: int) -> bool:
+        """Book what a closing order sold. True if that was all, and the trade is over."""
+        if filled:
+            p.setdefault("parts", []).append([filled, price])
+        if of > filled:
+            p.update(left=of - filled, status="open", hurry=True)  # the rest goes at the market's price at the next look
+            return False
+        n = sum(k for k, _ in p["parts"])
+        p["contracts"] = n
+        self._finish(p, sum(k * x for k, x in p["parts"]) / n, p["leaving"])
+        return True
+
     def _enter(self, p: dict, o: dict) -> None:
         q = {"spot": p["spot"], "vxn": p["vxn"]}
         p.update(model=self._model(p, q), mid=o["mid"], asked=o["buy"])
@@ -195,23 +262,19 @@ class BrokerDesk(Desk):
                 return
             p["contracts"] = order.filled
             self._opened(p, price)
+            self._protect(p)
             return
-        if order.filled:
-            p.setdefault("parts", []).append([order.filled, price])
-        left = o["contracts"] - order.filled
-        if left > 0:
-            p["left"] = left
-            p["status"] = "open"  # what is left goes out at the market's price at the next look
-            p["hurry"] = True
-            return
-        n = sum(k for k, _ in p["parts"])
-        p["contracts"] = n
-        self._finish(p, sum(k * x for k, x in p["parts"]) / n, p["leaving"])
+        self._sold(p, order.filled, price, o["contracts"])
 
     def _leave(self, p: dict, q: dict, price: float, why: str) -> None:
         p.setdefault("leaving", why)
         if price <= 0 and not p.get("hurry"):
             return  # nobody pays anything for it now. Tried again at every look
+        if p.get("guard") and not self._guard_clear(p):  # this asked to cancel the stop. Often it is gone at once
+            if p not in self.book["positions"] or p["status"] != "open" or not self._guard_clear(p):
+                return
+        if p not in self.book["positions"]:
+            return
         try:
             self._send(p, "close", p.get("left", p["contracts"]), None if p.get("hurry") else price)
         except Refused as err:
@@ -248,7 +311,7 @@ class BrokerDesk(Desk):
             return
         if p["status"] in ("buying", "selling"):
             return self._follow(p, q)
-        if not self._matches(p, q) or not q["open"]:
+        if not self._guard_clear(p) or not self._matches(p, q) or not q["open"]:
             return
         last_day = self.now().normalize() >= pd.Timestamp(p["expiry"])
         try:
@@ -264,6 +327,8 @@ class BrokerDesk(Desk):
         why = p.get("leaving") or ("Sold before it expired" if last_day else self._why_sell(p, q, p["last"]))
         if why:
             self._leave(p, q, p["last"], why)
+        elif p["last"] > p["stop_price"]:  # under it, the broker could refuse a stop. The program's own check is on it
+            self._protect(p)
 
     def _why_sell(self, p, q, price):
         why = super()._why_sell(p, q, max(price, 0.001))  # a spread has no stop, so no price of it is one
@@ -274,6 +339,10 @@ class BrokerDesk(Desk):
         with self.lock:
             p = next((p for p in self.book["positions"] if p["id"] == trade), None)
             if p and p["status"] == "problem":
+                if p.get("guard") and not self.broker.positions().get(self._symbols(p)[0]):
+                    order = self.broker.find(p["guard"]["name"])  # nothing left to protect
+                    if order and not order.over:
+                        self.broker.cancel(order)
                 self._drop(p, p["problem"])
                 self._write(self.file, self.book)
                 return self.status()

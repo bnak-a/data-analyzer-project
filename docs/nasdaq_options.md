@@ -93,7 +93,10 @@ trading days.
 - **A stop does not cap the loss.** Prices jump overnight. The worst trades lost far more than their stop.
 - **Live stops differ from tested ones.** The desk checks every 20 seconds while the program runs. The tests only see bar
   closes, once a day for daily strategies. Live, more trades hit the stop and they lose less beyond it.
-- **The program must be running.** If it is closed, nothing sells at the stop.
+- **The program must be running.** If it is closed, nothing sells at the target, the time limit or the end of the day. On a
+  brokerage sim account the stop of a call or put also waits at the broker as an order until cancelled. Alpaca added such
+  stops for options in August 2026 and does not say what sets them off, so the program keeps checking the stop too. This part
+  has only been tested on the made-up broker so far. On the pretend account nothing sells at the stop either.
 - **On a brokerage sim account:** prices, balance and fills come from the broker (see README). Signals still come from Yahoo's
   bars, because the tests used them. A stop must be crossed at two looks in a row (20 seconds apart), so one odd quote does not
   sell. Trades are closed on the morning of the expiry day at the latest, so they never turn into shares there. An early
