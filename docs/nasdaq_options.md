@@ -1,0 +1,91 @@
+# Options on the Nasdaq-100: method and results
+
+Made 2026-12-31. The options desk at the top of the page (`python app.py`) runs 11 strategies on fresh prices of QQQ,
+the fund that holds the Nasdaq-100. If one has a signal, it proposes a call or a put with a stop, a target and a size,
+and buys it with **pretend money** only after you confirm. **None of the strategies has been shown to make money.**
+
+## Results on practice days
+
+Average profit per trade, as a share of the premium paid, after costs. The last 30% of days were not looked at.
+
+| Rank | Strategy | Trades | Days | Average (95% range) | Could be luck | Stop / target | Worst trade | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Fade a big opening move | 106 | 2024-02 to 2026-02 | +3.3% ± 8.8% | 23% | 25% / none | -81% | Too few trades to tell |
+| 2 | Opening range | 40 | 2026-10 to 2026-12 | +3.1% ± 14.2% | 34% | 25% / none | -31% | Too few trades to tell |
+| 3 | Seven-day low | 126 | 2007-01 to 2020-12 | +2.6% ± 8.0% | 47% | 50% / 100% | -90% | Too few trades to tell |
+| 4 | Unusual move | 55 | 2026-10 to 2026-12 | +0.2% ± 7.6% | 48% | 75% / none | -27% | Too few trades to tell |
+| 5 | Panic rebound | 42 | 2007-01 to 2020-12 | -0.2% ± 16.5% | 64% | 75% / 50% | -82% | Too few trades to tell |
+| 6 | 50-day high | 142 | 2007-01 to 2020-12 | +3.6% ± 9.4% | 89% | 75% / none | -83% | Too few trades to tell |
+| 7 | First-hour trend | 482 | 2024-02 to 2026-02 | +1.2% ± 2.9% | 21% | 35% / none | -59% | Fails |
+| 8 | Overnight after a weak day | 118 | 2024-02 to 2026-02 | -0.9% ± 6.8% | 61% | 75% / 50% | -98% | Fails |
+| 9 | Dip in an uptrend | 57 | 2007-01 to 2020-12 | -2.5% ± 8.0% | 82% | 25% / 100% | -55% | Fails |
+| 10 | Bet against yesterday | 1756 | 2007-01 to 2020-12 | -3.0% ± 1.1% | 100% | 75% / 50% | -88% | Fails |
+| 11 | Last half hour | 474 | 2024-02 to 2026-02 | -3.1% ± 1.0% | 100% | 75% / 50% | -58% | Fails |
+
+- To count as promising, "could be luck" must be under 0.19%: 5% shared between the 27 strategies tried so far.
+- The rules are in `trading/nasdaq_options.py`, each with its source, its track record and its flaws.
+
+## How a trade is decided
+
+1. **Direction** comes from the strategy's rules on QQQ: a call if it should rise, a put if it should fall.
+2. **Contract:** at the money, expiring in about 7 days for trades of a day or less and 30 days for longer ones.
+   Options are only bought, never sold short, so the premium is the most that can be lost.
+3. **Stop and target:** 12 pairs are compared on the first 70% of the practice days. The pair that would have grown an
+   account fastest wins, with every trade sized to lose the same amount at its stop.
+4. **Size:** at most 2% of the account lost at the stop, and at most 5% paid for one trade, because a jump through the
+   stop can lose all of it.
+5. **Odds:** simulated GBM paths from the current price show how the same trade ends if the strategy knows nothing.
+
+## How the evidence is made
+
+- **Past option prices are modelled.** Real ones are not free. Each option is priced with Black-Scholes at the level of
+  the Nasdaq-100 volatility index (VXN) at that moment. VXN is about 30 days, and is used for 7-day options too.
+  Differences between strikes and expiries are left out.
+- **Costs are a guess:** 1% of the premium for each buy and each sale, plus about a cent a share.
+- **Luck** is measured on 2,000 simulated no-edge paths, which go through every step, choosing the exits included.
+  There the volatility index is replaced by a QR regression of VXN on QQQ's recent swings (R² 0.53 to 0.76).
+- **Is it honest?** Of 192 simulated histories with nothing to find, 5 (2.6%) passed a 5% test.
+
+## What to know before trusting it
+
+- **A stop does not cap the loss.** Prices jump overnight. The worst trades lost far more than their stop.
+- **Live stops differ from tested ones.** The desk checks every 20 seconds while the program runs. The tests only see bar
+  closes, once a day for daily strategies. Live, more trades hit the stop and they lose less beyond it.
+- **The program must be running.** If it is closed, nothing sells at the stop.
+- **Quotes:** Cboe's free option quotes are about 15 minutes old. The desk takes the volatility and the gap between buyers
+  and sellers from them, and applies both to QQQ's latest price. If they cannot be reached, it estimates the price
+  from VXN and says so. The Cboe download has only been tested on made-up data in the same layout.
+- The practice days move forward over time, so the tests are repeated on slightly newer days. A strategy that turns
+  "promising" one day may be luck. The pretend trades are the real test: judge none before about 30 of them.
+
+## Every strategy the research round tried, on shares
+
+Five research agents each took one family and fixed the settings before testing. Profit per trade after 0.02% costs, and
+beyond the average drift. For stocks, beyond the Nasdaq-100's move as well. The 14 or 20 stocks are among today's largest,
+which flatters buying them.
+
+| Strategy | Prices | Traded | Trades | After costs | Beyond drift | Could be luck |
+|---|---|---|---|---|---|---|
+| 200-day average | daily | QQQ | 50 | +3.23% | -1.05% | 0.89 |
+| 12-month momentum | daily | QQQ | 135 | +1.54% | +0.08% | 0.42 |
+| Fast and slow momentum agree | daily | QQQ | 116 | +1.32% | -0.14% | 0.64 |
+| RSI2 pullback in uptrend | daily | QQQ | 57 | +0.50% | +0.24% | 0.19 |
+| 50-day high breakout | daily | QQQ | 142 | +0.65% | -0.04% | 0.57 |
+| Double 7s | daily | QQQ | 126 | +0.48% | -0.12% | 0.62 |
+| Overnight after weak day | hourly | QQQ | 125 | +0.12% | +0.03% | 0.38 |
+| Uptrend while calm | daily | QQQ | 59 | +2.15% | -0.18% | 0.61 |
+| Daily index reversal | daily | QQQ | 1,756 | -0.03% | -0.03% | 0.78 |
+| Panic rebound | daily | QQQ | 42 | +0.47% | +0.12% | 0.44 |
+| Hold only calm markets | daily | QQQ | 67 | +2.36% | +0.13% | 0.42 |
+| First-hour trend | hourly | QQQ | 509 | +0.04% | +0.04% | 0.18 |
+| Fade big opening move | hourly | QQQ | 112 | -0.00% | -0.00% | 0.51 |
+| Weekly loser rebound | daily | 14 large | 1,171 | +0.84% | +0.36% | 0.04 |
+| Weekly laggard reversal | daily | 14 large | 2,332 | +0.24% | +0.29% | 0.02 |
+| End-of-day loser rebound | hourly | 20 large | 1,054 | -0.00% | -0.00% | 0.53 |
+| One-day crash rebound | daily | 14 large | 70 | -1.67% | -1.67% | 0.99 |
+| Monthly laggard reversal | daily | 14 large | 827 | -1.22% | -0.86% | 0.99 |
+| Six-month leaders | daily | 14 large | 518 | +3.21% | +0.35% | 0.24 |
+| 52-week high | daily | 14 large | 201 | +13.48% | -0.20% | 0.55 |
+
+The two weekly reversal rules look best, but not after allowing for 27 tries, and they trade single stocks, not the
+Nasdaq. Trend rules held for months are left out of the desk because an option loses value every day it is held.

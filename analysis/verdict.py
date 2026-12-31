@@ -203,8 +203,8 @@ def stock_from_chart(ticker: str, tf: Timeframe, chart: dict) -> Stock:
         k = pd.Series(adj[0]["adjclose"], index=d.index, dtype=float) / d["c"]
         d = d.mul(k, axis=0)
     d = d[~d.index.duplicated(keep="last")].sort_index()
-    if regular and meta["regularMarketTime"] < regular["end"] and d.index[-1] == now.normalize():
-        d = d.iloc[:-1]  # today is not over
+    if regular and regular["start"] <= meta["regularMarketTime"] < regular["end"] and d.index[-1] == now.normalize():
+        d = d.iloc[:-1]  # today is not over. Before the open, the last trade is from a finished day
     return Stock.from_series(ticker, tf, d["c"], d["o"])
 
 

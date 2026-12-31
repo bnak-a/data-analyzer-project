@@ -34,6 +34,10 @@ regression, and uses the residuals to show where the strategy loses money. See
 - **Next:** plain-English strategies, CSV files in the page, volume conditions, and sending
   a strategy you typed in from the page to the pretend-money trader.
 
+- **Nasdaq options, live** (added 2026-12-31): the top of the page looks for a QQQ option trade to make now and buys
+  it with pretend money once you confirm. No strategy has been shown to make money with it. See
+  [Trade Nasdaq options](#trade-nasdaq-options). Brennan wants real brokerage accounts later, once the program is refined.
+
 ## How it works underneath
 
 Pick a stock (or any price series that Geometric Brownian Motion can model), fit GBM to it,
@@ -66,7 +70,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 280 tests, ~2 min
+python -m pytest -q                                   # 297 tests, ~3 min
 
 python app.py                                         # test your own strategy in the browser
 
@@ -99,6 +103,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `app.py` | The strategy tester: a page on your own computer (`dashboard/app.html`) |
 | `improve_cli.py` | Refines the short-timeframe rules in rounds on ~400 stocks |
 | `docs/nasdaq_strategies.md` | How large firms trade the Nasdaq, and results of the versions testable here |
+| `docs/nasdaq_options.md` | Trading options on QQQ: method, results and limits |
 | `daytime_cli.py` | Tests a dozen once-a-day strategies on ~3 years of prices |
 | `paper_trade.py` | Trades pretend money on live 5-minute prices |
 | `cli.py` | Regression CLI on any CSV |
@@ -404,6 +409,22 @@ They needed these additions, which any strategy can use:
 **Is the verdict still honest?** Of 4,000 no-edge QQQ histories, 0.1% to 0.8% passed the 5% mark of the t
 statistic at the default cost, and 1.2% to 4.4% with no costs. For rules against the market on
 simulated groups, 0 of 70 were called promising with costs and 11 of 220 (5.0%) without.
+
+## Trade Nasdaq options
+
+Press "Look for trades now" at the top of the page, during market hours (9:30 to 16:00 New York time).
+
+1. **Eleven strategies run at the same time** on fresh QQQ prices. The first time each day takes about 20 seconds,
+   because each is tested again; after that it takes a second or two.
+2. **The top 3 by evidence** are shown, with how to trade each one, its flaws, and when to look again.
+3. **If a strategy has a signal now,** you get a ticket: call or put, strike and expiry, how many contracts, stop,
+   target, when to get out, the most you can lose, and the odds if the strategy knows nothing.
+4. **Nothing is bought until you confirm.** The trade is then watched every 20 seconds and sold at the stop, the target or
+   the time limit. Keep the program running. Trades survive a restart (`options_log/`, not committed).
+
+`trading/nasdaq_options.py` has the strategies, `analysis/options.py` the option test, `analysis/options_desk.py` the
+live part. `docs/nasdaq_options.md` has the method, the results and what to be careful about. Past option prices are
+modelled, not real.
 
 ## Trading pretend money on live prices
 

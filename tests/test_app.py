@@ -23,7 +23,7 @@ ASK = {"ticker": "sim-gbm", "timeframe": "5m" if BAR_MINUTES == 5 else "10m", "c
 @pytest.fixture
 def call(tmp_path):
     tester = app.Tester(tmp_path / "log" / "tests.json", n_paths=50)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler(tester))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler(tester, app.Desk(tmp_path / "options")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(path, body=None, **headers):
@@ -215,3 +215,12 @@ def test_a_missing_nasdaq_fund_is_not_replaced_by_another_market(real):
         return load(ticker, tf)
     real.tester.load = no_qqq
     assert ask(real, market="nasdaq")[0] == 400
+
+
+def test_options_routes(call):
+    code, body = call("/api/options")
+    assert code == 200 and json.loads(body)["positions"] == []
+    code, body = call("/api/options/confirm", {"id": "nothing"})
+    assert code == 400 and b"Look for trades again" in body
+    assert call("/api/options/close", {"id": "nothing"})[0] == 400
+    assert call("/api/options/confirm", {"id": "x"}, Origin="http://evil.example")[0] == 403
