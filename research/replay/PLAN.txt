@@ -1,0 +1,4 @@
+Fixed 2026-12-31 before any 2026 price was fetched. One look at 2026.
+A options, real option prices: as it is, adjusts, selective, residuals (learning from 2016-2025 + 2026 as it goes).
+B QQQ shares, "Unusual move" (breakout) unchanged, cost 0.005% a round trip. This is the one candidate. Passes if profit > 0 and t > 1.65.
+C shares, all strategies, same four modes. For information.

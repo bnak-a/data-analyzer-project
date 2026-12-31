@@ -14,11 +14,12 @@ from __future__ import annotations
 from .nasdaq import FUND, PRESETS
 
 VOL_INDEX = "^VXN"  # Cboe's index of how much movement Nasdaq-100 options are priced for
-# Different strategies tested on Nasdaq prices so far: 7 in the first round, 20 in the second and 47
-# modified versions in the third. The
+# Different strategies tested on Nasdaq prices so far: 7 in the first round, 20 in the second, 47
+# modified versions in the third, and in the replay (research/replay) 82 rule changes and 3 ways of adjusting, on
+# options and on shares. The
 # best of many looks good by luck, so every verdict has to allow for all of them. Add to this when
 # another is tried, even if it is not kept.
-TRIED = 74
+TRIED = 162
 SHORT_DTE, SWING_DTE = 7, 30  # GUESS: calendar days to expiry for trades of a day or less, and longer
 MOST_DAYS = 10                # GUESS: a bought option loses value daily, so never hold it longer
 
@@ -43,10 +44,10 @@ TESTERS = {
         "Half an hour is little time to earn back the option's buying and selling costs."]),
     "opening-range": _preset("opening-range", [
         "Later replications found nothing left after costs.",
-        "Only about 60 days of 5-minute prices exist, so it cannot be judged yet."]),
+        "Replayed on 2017 to 2026 it lost with options before 2024 and gained a little since. That can be luck."]),
     "breakout": _preset("breakout", [
         "Buys after a big move, when options have already become more expensive.",
-        "Only about 60 days of 5-minute prices exist, so it cannot be judged yet."]),
+        "On QQQ shares it gained in 8 of the 10 years to 2026, but too little to pay for buying and selling options."]),
     "first-hour": {
         "name": "First-hour trend",
         "idea": "Go with the direction of the first hour until the close. Large orders are spread over "

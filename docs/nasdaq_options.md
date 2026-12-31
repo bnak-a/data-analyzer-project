@@ -22,7 +22,7 @@ Average profit per trade, as a share of the premium paid, after costs. The last 
 | 10 | Bet against yesterday | 1756 | 2007-01 to 2020-12 | -3.0% ± 1.1% | 100% | 75% / 50% | -88% | Fails |
 | 11 | Last half hour | 474 | 2024-02 to 2026-02 | -3.1% ± 1.0% | 100% | 75% / 50% | -58% | Fails |
 
-- To count as promising, "could be luck" must be under 0.07%: 5% shared between the 74 versions tried so far.
+- To count as promising, "could be luck" must be under 0.03%: 5% shared between the 162 versions tried so far (the table was made when it was 74).
 - The rules are in `trading/nasdaq_options.py`, each with its source, its track record and its flaws.
 
 The 12th strategy, the uptrend put spread, is on trial and is described below.
@@ -116,6 +116,53 @@ trading days.
   tested on made-up data in the layout its quotes are expected to have. Each ticket says which kind of price it uses.
 - The practice days move forward over time, so the tests are repeated on slightly newer days. A strategy that turns
   "promising" one day may be luck. The pretend trades are the real test: judge none before about 30 of them.
+
+## Replay of past days as if live, 2017 to 2026
+
+Brennan asked to run the program on past days as if they were live and to let it adjust itself. Every Monday it looked at how
+94 versions of the 12 strategies (the originals and 82 changes from `analysis/better.py`), each with 12 stops and targets, would have
+done until then, and picked what to trade that week. It never saw later prices. QQQ every 5 minutes since 2016 and
+real option prices since February 2024 come from Alpaca. Earlier option prices are modelled. `research/replay` has the scripts.
+
+**Options, at real option prices, February 2024 to December 2026** (1% cost per buy or sell):
+
+| How it trades | Trades | Average per trade | $100,000 became |
+|---|---|---|---|
+| Rules as they are | 4,006 | -0.29% ± 0.92% | $69,900 |
+| Adjusts to the best version so far | 3,325 | -0.38% ± 1.41% | $39,300 |
+| Adjusts, and trades only on a clearly good record | 69 | -6.39% ± 8.67% | $82,700 |
+| Adjusts, and a QR forecast must expect a gain | 754 | -1.07% ± 3.16% | $70,300 |
+
+- **Adjusting did not help.** None of the four is clearly better or worse than zero per trade, and all four lost money.
+- **A mistake that looked like a fortune.** With the first price model the QR version turned $100,000 into about $3 million by 2025.
+  It had learned a flaw of the model: real options get dearer when QQQ falls, and the model ignored that. At real prices it lost. The
+  model was then fitted to real 2024-25 prices, and the profit was gone.
+- **Costs are the reason.** Without buying and selling costs the unchanged rules make +0.9% per option trade (modelled, 2017-25). One
+  round trip costs about 2%.
+
+**The same signals on QQQ shares, 2017 to 2025**, before costs. "Luck" is the share of 120 simulated no-edge markets that did as well:
+
+| Strategy | Trades | Average | t | Luck |
+|---|---|---|---|---|
+| Unusual move | 3,796 | +0.024% | 3.2 | 0 of 120 |
+| First-hour trend | 2,257 | +0.037% | 1.8 | 1 of 120 |
+| Opening range | 2,250 | +0.021% | 1.5 | 13 of 120 |
+| Last half hour | 2,252 | +0.011% | 1.4 | 9 of 120 |
+
+"Unusual move" is the best lead so far, **not proven**. It was fixed as the only candidate before 2026 was opened. There it made
++0.020% per trade after 0.005% costs (388 trades, t 0.9). That is a gain, but short of the bar set beforehand (t 1.65), which one year
+could hardly have reached. All ten years, depending on the cost of a round trip:
+
+| Cost | A year | Worst fall | t |
+|---|---|---|---|
+| 0.005% | +7.8% | -10% | 2.7 |
+| 0.01% | +5.6% | -14% | 2.0 |
+| 0.02% | +1.2% | -22% | 0.6 |
+| 0.03% | -2.9% | -32% | -0.9 |
+
+Holding QQQ made +18.8% a year, with a worst fall of 36%. The idea was published in 2024, so its authors had seen most of these years.
+
+2026 and the locked days of QQQ's hourly and 5-minute prices are now used up, as are its daily ones since 2017. Only new days can prove anything about QQQ.
 
 ## Every strategy the research round tried, on shares
 
