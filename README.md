@@ -441,7 +441,8 @@ Only the sim address is in the code, so it cannot touch real money. A trade is a
 after a minute without a fill, a buying order is cancelled and a closing order is replaced by one at the market's price. If your
 broker's records do not match the program's, the trade is marked and left alone until you have looked. The stop is kept by this program,
 not by the broker, so **keep the program running**. The connection was tested on a made-up broker that answers as Alpaca's
-documentation describes. It has not yet been tried on a real sim account.
+documentation describes. First run on a real sim account:
+2026-12-31, four trades, every order filled and matched, closed the same day (`docs/nasdaq_options.md`).
 
 `trading/broker.py` talks to Alpaca, `analysis/broker_desk.py` follows the orders.
 

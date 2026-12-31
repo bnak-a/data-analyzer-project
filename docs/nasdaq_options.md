@@ -100,6 +100,13 @@ trading days.
   assignment of the put that was sold is possible; the trade is then marked for you to check. Sim fills are kinder than real ones.
 - **How good are the modelled prices?** For every sim trade the desk keeps the broker's price next to the one the past tests
   assume, and the page shows the average gap. A large gap means the past results are off by about as much.
+- **First sim session, 2026-12-31** (Alpaca paper, $100,000): four trades, all puts, on a day QQQ fell about 1%. Three gained and
+  one lost, +$1,365 after fees. Four trades in one direction on one day say nothing about skill. Orders, part of the exits by
+  market order, restarts and the end-of-day exit worked. No stop was reached, so stops are untested there. The program was
+  down from about 15:01 to 15:35, so "Unusual move" may have been closed late.
+- **Modelled prices looked too high that day:** the broker's 7-day options cost 13% to 21% less (17% on average) than the past
+  tests assume. VXN looks 30 days ahead, and a holiday and a weekend were in those 7 days, so one day cannot tell how large the
+  gap usually is. The broker's quotes were the free "indicative" ones.
 - **Quotes:** Cboe's free option quotes are about 15 minutes old. The desk takes the volatility and the gap between buyers
   and sellers from them, and applies both to QQQ's latest price. If they cannot be reached, it estimates the price
   from VXN and says so. Cboe refused the download from the cloud computer this was built on, so this part has only been
