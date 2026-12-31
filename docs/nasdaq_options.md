@@ -54,7 +54,8 @@ Average profit per trade, as a share of the premium paid, after costs. The last 
 - **The program must be running.** If it is closed, nothing sells at the stop.
 - **Quotes:** Cboe's free option quotes are about 15 minutes old. The desk takes the volatility and the gap between buyers
   and sellers from them, and applies both to QQQ's latest price. If they cannot be reached, it estimates the price
-  from VXN and says so. The Cboe download has only been tested on made-up data in the same layout.
+  from VXN and says so. Cboe refused the download from the cloud computer this was built on, so this part has only been
+  tested on made-up data in the layout its quotes are expected to have. Each ticket says which kind of price it uses.
 - The practice days move forward over time, so the tests are repeated on slightly newer days. A strategy that turns
   "promising" one day may be luck. The pretend trades are the real test: judge none before about 30 of them.
 
