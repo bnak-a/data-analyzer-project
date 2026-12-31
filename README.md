@@ -28,8 +28,11 @@ regression, and uses the residuals to show where the strategy loses money. See
 - **Brennan's choices:** pretend money only, never real orders; 5-minute bars by default with
   10-minute as an option; settings come from the first 70% of the history and are checked on
   the last 30%; choose rules in a form first, plain-English input later.
+- **Trading the Nasdaq** (added 2026-12-31): five short-window strategies from published research, on the
+  page and in the pretend-money trader. On practice days three don't work and two have too few trades
+  to tell. See [Trade the Nasdaq](#trade-the-nasdaq).
 - **Next:** plain-English strategies, CSV files in the page, volume conditions, and sending
-  a strategy from the page to the pretend-money trader.
+  a strategy you typed in from the page to the pretend-money trader.
 
 ## How it works underneath
 
@@ -63,7 +66,7 @@ stock prices ──► 5-min bars ──► calibrate GBM (sigma by time of day,
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q                                   # 250 tests, ~40 s
+python -m pytest -q                                   # 280 tests, ~2 min
 
 python app.py                                         # test your own strategy in the browser
 
@@ -78,6 +81,7 @@ python improve_cli.py                                 # refine the rules on ~400
 python improve_cli.py --volume                        # the same, with trading volume
 python daytime_cli.py                                 # 12 once-a-day ideas on ~3 years (about 7 min)
 python paper_trade.py --ticker AAPL                   # pretend money on live prices
+python paper_trade.py --nasdaq breakout               # a Nasdaq strategy, pretend money, live
 python backtest_cli.py                                # strategies on pure GBM + QR alpha test
 python -m trading.tune_demo                           # tune on GBM paths, score on fresh ones
 python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo   # original toolkit
@@ -94,6 +98,7 @@ python cli.py data/sample_sales.csv -y revenue -x "sqrt(ad_spend)" price promo  
 | `dashboard/` | `template.html` (source), `index.html` + `results.json` (generated) |
 | `app.py` | The strategy tester: a page on your own computer (`dashboard/app.html`) |
 | `improve_cli.py` | Refines the short-timeframe rules in rounds on ~400 stocks |
+| `docs/nasdaq_strategies.md` | How large firms trade the Nasdaq, and results of the versions testable here |
 | `daytime_cli.py` | Tests a dozen once-a-day strategies on ~3 years of prices |
 | `paper_trade.py` | Trades pretend money on live 5-minute prices |
 | `cli.py` | Regression CLI on any CSV |
@@ -376,11 +381,37 @@ targets are checked at bar closes. Shorting ignores borrowing fees. Around-the-c
 as BTC-USD work with daily bars only. The numbers behind each step marked GUESS in the code are
 placeholders. A verdict is about past prices and is not a promise.
 
+## Trade the Nasdaq
+
+On the page, the buttons after "Trade the Nasdaq" fill in one of five short-window strategies on QQQ, a
+fund that holds the Nasdaq-100, or on 20 large Nasdaq stocks. Each says which firms trade that way,
+what was simplified and where it comes from. `docs/nasdaq_strategies.md` has the research, the
+results and what large firms do that price bars cannot reproduce. The rules are in `trading/nasdaq.py`.
+
+They needed these additions, which any strategy can use:
+
+- **Buy, or short the opposite.** One set of rules trades both ways: it shorts when the mirror image of
+  the conditions holds. The simulated paths and their mirror images then give nearly the same score, so
+  2,000 paths are worth about 1,000.
+- **New conditions:** the price against the market fund, today's move since the open or yesterday's
+  close, the opening range, and the usual range for the time of day.
+- **Getting out at the day's closing price**, as a market-on-close order does. It allows trades in the
+  last half hour on hourly prices, which go back 3 years.
+- **Which market to take out of trades:** the S&P 500 as before, or the Nasdaq-100. With the S&P 500, a
+  rule that times the Nasdaq as a whole would lose most of its credit. With the Nasdaq-100, QQQ itself
+  has nothing taken out. Testing the same rules against the other market counts as another try.
+
+**Is the verdict still honest?** Of 4,000 no-edge QQQ histories, 0.1% to 0.8% passed the 5% mark of the t
+statistic at the default cost, and 1.2% to 4.4% with no costs. For rules against the market on
+simulated groups, 0 of 70 were called promising with costs and 11 of 220 (5.0%) without.
+
 ## Trading pretend money on live prices
 
 ```bash
 python paper_trade.py --ticker AAPL NVDA        # during market hours, 9:30 to 16:00 New York
 python paper_trade.py --ticker AAPL --replay 5  # practice on the last 5 days, any time
+python paper_trade.py --nasdaq last-half-hour   # a Nasdaq strategy; also opening-range, breakout,
+                                                # relative-value and liquidity
 python paper_trade.py --report                  # results so far
 ```
 
@@ -389,6 +420,10 @@ It fits and refines the strategy at the start of each run, then decides at every
 runs in `paper_log/` (not committed). There is no broker connection and it cannot place a real
 order. It trades even when the simulations advise against it, because the point is to test the
 strategy's accuracy on prices nobody has seen yet.
+
+The `--nasdaq` strategies are traded as written, with nothing fitted, can also short, and keep separate
+accounts. Their `--replay` stops before the days the page locks for its final test. Shorting ignores
+borrowing fees.
 
 ## Refinement results (2026-12-23, ~420 stocks)
 

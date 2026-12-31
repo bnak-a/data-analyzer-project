@@ -23,7 +23,7 @@ from trading.rules import (TIMEFRAMES, RuleError, Timeframe, _span, clean_strate
                            describe_condition, run)
 
 from .verdict import (MIN_TRADES, TRAIN_FRAC, Group, Hedge, Stock, make_hedge, periods,
-                      score, trade_profits)
+                      score, trade_profits, with_market)
 
 STEPS = 3          # GUESS: more changes than this is a different strategy
 GAIN = 0.25        # GUESS: smallest rise in the t statistic worth a change
@@ -49,11 +49,11 @@ def _round(x: float) -> float:
 
 def _condition_variations(c: dict, tf: Timeframe) -> list[dict]:
     out, k = [], c["type"]
-    if k == "change" and c["pct"] > 0:
+    if k in ("change", "versus", "today") and c["pct"] > 0:
         out += [c | {"pct": _round(c["pct"] * f)} for f in (0.25, 0.5, 0.75, 1.5)]
     if k == "rsi":
         out += [c | {"value": c["value"] + d} for d in (-10, -5, 5, 10)]
-    if k == "swings":
+    if k in ("swings", "range"):
         out += [c | {"value": _round(c["value"] * f)} for f in (0.67, 0.8, 1.25, 1.5)]
     for p in ("", "slow_"):
         if p + "n" in c:
@@ -117,9 +117,9 @@ class Tried:
 def _try(s: dict, stock: Stock | Group, m, day_of, cost: float, spread: float,
          hedge: Hedge | None) -> Tried:
     tr = run(s, m, stock.tf)
-    net, excess = trade_profits(m, tr, s["side"], cost)
+    net, excess = trade_profits(m.settled(s), tr, s["side"], cost)
     if hedge:
-        excess = hedge.rest(excess, tr, s["side"], hedge.beta[tr.row])
+        excess = hedge.rest(excess, tr, s, hedge.beta[tr.row])
     cut, day = int(TRAIN_FRAC * len(stock.index)), periods(stock, tr, day_of)[0]
     a, b = tr.sell < cut, tr.buy >= cut
     mean = lambda k: float(net[k].mean()) if k.any() else None
@@ -154,12 +154,12 @@ def improve(stock: Stock | Group, strategy: dict, cost: float, needed: int | Non
     """Search for changes. `stock` must hold practice days only. `needed` is how many trades the
     verdict asks for; `extra` is one more strategy to try, the filter the residuals suggest;
     `spread` is how much wider luck spreads than the t statistic assumes and `sp500` takes out the
-    market's moves (see test_strategy)."""
-    tf, m = stock.tf, stock.market()
+    market's moves (see test_strategy; pass the benchmark here if there is one)."""
+    tf, hedge = stock.tf, make_hedge(stock, sp500)
+    m = with_market(stock.market(), hedge)
     s = clean_strategy(strategy, tf)
     day_of = np.cumsum(stock.new_day) - 1 if tf.intraday else np.arange(len(stock.index))
     seen: list[dict] = [s]
-    hedge = make_hedge(stock, sp500)
     first = now = _try(s, stock, m, day_of, cost, spread, hedge)
     best, steps, singles = s, [], []
     for step in range(STEPS):

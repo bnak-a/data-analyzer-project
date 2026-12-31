@@ -8,7 +8,7 @@ could not have had.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -16,8 +16,10 @@ import pandas as pd
 from regression import fit_ols
 from simulation import BARS_PER_DAY, BARS_PER_YEAR, bar_slots, fit_history_model, parse_chart, to_bars
 from trading import INTRADAY, STRATEGIES, refine, sessions_from_index
+from trading.rules import TIMEFRAMES, clean_strategy, describe, run
 
 from .pipeline import trading_hours_only
+from .verdict import Stock, lock_bar, on_bars
 
 
 @dataclass
@@ -42,6 +44,54 @@ def make_plan(bars: pd.Series, strategy: str = "auto", cost_bps: float = 1.0,
     runs = [refine(model, n, cost_bps, seed=seed) for n in names]
     r = max(runs, key=lambda x: x.sim_sharpe[x.best])
     return Plan(r.strategy, r.params, r.sim_net_bps, r.sim_t, r.trade, str(bars.index[-1])[:16])
+
+
+@dataclass
+class RulePlan:
+    """A strategy described with rules (trading.rules), such as a Nasdaq preset. Nothing is fitted."""
+
+    strategy: dict
+    fund: str | None = None  # whose prices the "against the market" conditions need
+
+    @classmethod
+    def new(cls, strategy: dict, fund: str) -> "RulePlan":
+        s = clean_strategy(strategy, TIMEFRAMES["5m"])
+        if s["exit"]["end_of_day"]:
+            # Live, the closing price is only known once it is too late to trade at it, so get
+            # out one bar earlier than a market-on-close order would.
+            s["exit"]["end_of_day"] = True
+        return cls(s, fund if any(c["type"] == "versus" for c in s["entry"] + s["exit"]["when"]) else None)
+
+    @property
+    def text(self) -> str:
+        return describe(self.strategy)
+
+
+def rule_position(bars: pd.DataFrame, plan: RulePlan, today_close: pd.Timedelta,
+                  fund: pd.DataFrame | None = None) -> tuple[int, bool]:
+    """(1 bought, -1 shorted or 0 cash after the last completed bar, whether that bar opened it).
+    `bars` has columns close and open. The rest of the day is filled in with the last price, so the
+    rules know how far away the close is; what they do on those made-up bars is ignored."""
+    tf, now = TIMEFRAMES["5m"], bars.index[-1]
+    rest = pd.date_range(now, now.normalize() + today_close, freq="5min")[1:]
+    if len(rest) < 2:
+        return 0, False  # too late in the day to hold anything
+    if fund is not None and now not in fund.index:
+        raise ValueError(f"no market price yet for {now:%H:%M}")
+    pad = lambda b: pd.concat([b, pd.DataFrame(float(b.close.iloc[-1]), rest, ["close", "open"])])
+    full = pad(bars[["close", "open"]])
+    stock = Stock.from_series("live", tf, full.close, full.open)
+    m = stock.market()
+    if plan.fund:
+        full = pad(fund.loc[:now, ["close", "open"]])
+        ref = on_bars(Stock.from_series(plan.fund, tf, full.close, full.open), stock.index)
+        if ref is None:
+            raise ValueError("the market fund lacks prices for these bars")
+        m = replace(m, ref=ref.close[None])
+    tr = run(plan.strategy, m, tf)
+    t = stock.index.get_loc(now)
+    k = np.flatnonzero((tr.buy <= t) & (tr.sell > t))
+    return (int(tr.sign[k[0]]), bool(tr.buy[k[0]] == t)) if len(k) else (0, False)
 
 
 def target_position(bars: pd.Series, plan: Plan, today_close: pd.Timedelta) -> float:
@@ -73,14 +123,30 @@ class Account:
         return self.cash + self.shares * price
 
     def rebalance(self, target: float, price: float, time) -> str | None:
-        """Go all in or all out at `price`. Returns "BUY", "SELL" or None."""
+        """Go all in or all out at `price`. A target of -1 shorts as many dollars of the stock as the
+        account holds. Returns "BUY", "SELL", "SHORT", "COVER" or None."""
         cost = self.cost_bps / 1e4
+        if self.shares < 0 and target >= 0:
+            self.cash, self.shares = self.cash + self.shares * price * (1 + cost), 0.0
+            self.trades.append({
+                "ticker": self.ticker, "bought": str(time), "buy_price": price,
+                "sold": self.entry["time"], "sell_price": self.entry["price"],
+                "net_bps": 1e4 * (self.cash / self.entry["equity"] - 1),
+                "profit": self.cash - self.entry["equity"], "side": "short"})
+            self.entry = None
+            return "COVER"
+        if target < 0 and self.shares == 0:
+            before = self.cash
+            self.shares = -before * (1 - cost) / price
+            self.cash = 2 * before * (1 - cost)
+            self.entry = {"time": str(time), "price": price, "equity": before}
+            return "SHORT"
         if target > 0 and self.shares == 0:
             before = self.cash
             self.shares, self.cash = self.cash * (1 - cost) / price, 0.0
             self.entry = {"time": str(time), "price": price, "equity": before}
             return "BUY"
-        if target == 0 and self.shares > 0:
+        if target <= 0 and self.shares > 0:
             self.cash, self.shares = self.shares * price * (1 - cost), 0.0
             self.trades.append({
                 "ticker": self.ticker, "bought": self.entry["time"], "buy_price": self.entry["price"],
@@ -91,17 +157,24 @@ class Account:
             return "SELL"
         return None
 
-    def on_bar(self, bars: pd.Series, plan: Plan, price: float, time,
-               today_close: pd.Timedelta) -> str | None:
+    def on_bar(self, bars, plan: Plan | RulePlan, price: float, time,
+               today_close: pd.Timedelta, fund: pd.DataFrame | None = None) -> str | None:
         """Act on a newly completed bar (the last one in `bars`), filling at `price`, seen at
-        `time`, which must not be earlier than the bar's close."""
+        `time`, which must not be earlier than the bar's close. A RulePlan needs `bars` with
+        opening prices too, and maybe the market fund's."""
         stamp = str(bars.index[-1])
         if stamp <= self.last_bar:
             return None
         if pd.Timestamp(time) < bars.index[-1]:
             raise ValueError("fill price is older than the signal")
+        if isinstance(plan, RulePlan):
+            target, fresh = rule_position(bars, plan, today_close, fund)
+            if self.shares == 0 and not fresh:
+                target = 0  # the signal came before this program could trade it
+        else:
+            target = target_position(bars, plan, today_close)
         self.last_bar = stamp
-        action = self.rebalance(target_position(bars, plan, today_close), price, time)
+        action = self.rebalance(target, price, time)
         self.marks.append({"time": stamp, "price": price, "equity": self.equity(price)})
         return action
 
@@ -134,6 +207,7 @@ class Quote:
     time: pd.Timestamp           # when that trade happened, exchange-local
     open: pd.Timestamp           # the session Yahoo calls current
     close: pd.Timestamp
+    prices: pd.DataFrame | None = None  # the same bars with their opening prices
 
     @property
     def close_tod(self) -> pd.Timedelta:
@@ -148,20 +222,36 @@ def read_quote(chart: dict) -> Quote:
     local = lambda s: pd.Timestamp(s, unit="s", tz="UTC").tz_convert(tz).tz_localize(None)
     now = local(meta["regularMarketTime"])
     reg = meta["currentTradingPeriod"]["regular"]
-    bars = to_bars(parse_chart(chart))
-    return Quote(bars[bars.index <= now], float(meta["regularMarketPrice"]), now,
-                 local(reg["start"]), local(reg["end"]))
+    prices = open_close(chart)
+    prices = prices[prices.index <= now]
+    return Quote(prices.close, float(meta["regularMarketPrice"]), now,
+                 local(reg["start"]), local(reg["end"]), prices)
 
 
-def replay(chart: dict, account: Account, strategy: str, days: int, seed: int = 0) -> Plan:
-    """Trade the last `days` days as if live: settings fitted only on earlier bars, each
-    signal filled at the next bar's opening price."""
+def open_close(chart: dict) -> pd.DataFrame:
     close = to_bars(parse_chart(chart))
+    open_ = to_bars(parse_chart(chart, field="open"), how="first").reindex(close.index)
+    return pd.DataFrame({"close": close, "open": open_.fillna(close)})
+
+
+def replay(chart: dict, account: Account, strategy: str | RulePlan, days: int, seed: int = 0,
+           fund: dict | None = None) -> Plan | RulePlan:
+    """Trade the last `days` days as if live: settings fitted only on earlier bars, each
+    signal filled at the next bar's opening price. `fund` is the market fund's chart.
+
+    A RulePlan stops before the days app.py locks for its final test, so that a replay cannot give
+    away how the same rules do on them."""
+    prices, rules = open_close(chart), isinstance(strategy, RulePlan)
+    if rules:
+        prices = prices.iloc[: lock_bar(Stock.from_series("replay", TIMEFRAMES["5m"], prices.close,
+                                                          prices.open))]
+    close = prices.close
+    fund = open_close(fund) if fund and rules and strategy.fund else None
     open_ = to_bars(parse_chart(chart, field="open"), how="first")
     dates = close.index.normalize()
     keep = np.unique(dates)[-days:]
     first = int(np.argmax(dates >= keep[0]))
-    plan = make_plan(close.iloc[:first], strategy, account.cost_bps, seed)
+    plan = strategy if rules else make_plan(close.iloc[:first], strategy, account.cost_bps, seed)
     last_of_day = pd.Series(close.index, index=dates).groupby(level=0).max()
     for i in range(first, len(close) - 1):
         if dates[i + 1] != dates[i]:
@@ -169,9 +259,12 @@ def replay(chart: dict, account: Account, strategy: str, days: int, seed: int = 
         nxt = open_.reindex([close.index[i + 1]]).iloc[0]
         price = float(nxt if np.isfinite(nxt) else close.iloc[i + 1])
         end = last_of_day[dates[i]]
-        account.on_bar(close.iloc[: i + 1], plan, price, close.index[i], end - end.normalize())
+        if fund is not None and close.index[i] not in fund.index:
+            continue
+        account.on_bar((prices if rules else close).iloc[: i + 1], plan, price, close.index[i],
+                       end - end.normalize(), fund)
     return plan
 
 
-__all__ = ["Account", "Plan", "Quote", "asdict", "make_plan", "read_quote", "replay",
-           "target_position"]
+__all__ = ["Account", "Plan", "Quote", "RulePlan", "asdict", "make_plan", "read_quote", "replay",
+           "rule_position", "target_position"]

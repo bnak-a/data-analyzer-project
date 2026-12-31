@@ -3,6 +3,7 @@
     python paper_trade.py --ticker AAPL NVDA             # run during market hours; Ctrl+C to stop
     python paper_trade.py --ticker AAPL --replay 5       # practice on the last 5 days, any time
     python paper_trade.py --ticker AAPL --bar-minutes 10 # 10-minute bars, separate account
+    python paper_trade.py --nasdaq last-half-hour        # a Nasdaq strategy on QQQ (see below)
     python paper_trade.py --report                       # results so far
 
 Each start fits the strategy to the stock's last 60 days and refines it on simulated paths.
@@ -10,7 +11,12 @@ Then, whenever a 5-minute bar completes (or 10, with --bar-minutes 10), it decid
 the next price it sees. Everything is in cash before the close. No broker is involved and no
 real order can be placed.
 
-Live results are kept in paper_log/ and continue from one run to the next.
+--nasdaq trades one of the ready-made Nasdaq strategies (trading/nasdaq.py) as it is written, with
+nothing fitted: last-half-hour, opening-range and breakout on the QQQ fund, relative-value and
+liquidity on 20 large Nasdaq stocks. These can also short. Add --ticker to choose other stocks.
+
+Live results are kept in paper_log/ and continue from one run to the next. Each Nasdaq strategy has
+its own accounts there.
 """
 
 from bar_size import add_bar_option, choose_bar_size
@@ -25,9 +31,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from analysis.paper import Account, make_plan, read_quote, replay
+from analysis.paper import Account, RulePlan, make_plan, read_quote, replay
 from simulation import BAR_MINUTES, fetch_chart, parse_chart, to_bars
 from trading import INTRADAY
+from trading.nasdaq import FUND, PRESETS
 
 LOG = Path(__file__).resolve().parent / "paper_log"
 
@@ -49,6 +56,8 @@ def save_account(log: Path, acc: Account) -> None:
 
 
 def describe(ticker, plan) -> str:
+    if isinstance(plan, RulePlan):
+        return f"{ticker}: {plan.text}"
     s = ", ".join(f"{k}={v}" for k, v in plan.params.items())
     verdict = ("simulations expect a profit after costs" if plan.trade else
                "simulations do NOT expect a profit after costs, trading anyway as a test")
@@ -71,8 +80,8 @@ def print_report(accounts) -> None:
           f" {n} trades is too few to judge the strategy; aim for at least 100."))
 
 
-def live(accounts, strategy: str, log: Path, poll: float) -> None:
-    plans = {}
+def live(accounts, strategy: str | RulePlan, log: Path, poll: float) -> None:
+    plans, rules = {}, isinstance(strategy, RulePlan)
     for acc in accounts:
         chart = fetch_chart(acc.ticker)
         q = read_quote(chart)
@@ -87,7 +96,7 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
                   "Start this again shortly before then.")
             return
         history = to_bars(parse_chart(chart))
-        plans[acc.ticker] = make_plan(history[history.index < q.open], strategy, acc.cost_bps)
+        plans[acc.ticker] = strategy if rules else make_plan(history[history.index < q.open], strategy, acc.cost_bps)
         print(describe(acc.ticker, plans[acc.ticker]))
         wait = (q.open - now).total_seconds()
         # Start with the next bar to complete. Signals from before the program was running
@@ -103,11 +112,20 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
     # Stop 20 minutes after the bell even if the feed never sends a closing bar.
     stop_at = time.time() + (q.close - now).total_seconds() - max(wait, 0) + 20 * 60
     while len(done) < len(accounts) and time.time() < stop_at:
+        fund = None
+        if rules and strategy.fund:
+            try:
+                fund = read_quote(fetch_chart(strategy.fund, period="1mo")).prices
+            except (OSError, ValueError, KeyError) as err:
+                print(f"{strategy.fund}: price feed problem, will retry ({err})")
+                time.sleep(poll)
+                continue
         for acc in accounts:
             if acc.ticker in done:
                 continue
             try:
-                q = read_quote(fetch_chart(acc.ticker, period="5d"))
+                # Rules may look back at the same time of day over the last 14 days.
+                q = read_quote(fetch_chart(acc.ticker, period="1mo" if rules else "5d"))
             except (OSError, ValueError, KeyError) as err:
                 print(f"{acc.ticker}: price feed problem, will retry ({err})")
                 continue
@@ -115,8 +133,8 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
                 continue
             # A position left open by an earlier day's run is closed at the first price.
             if acc.entry and acc.entry["time"][:10] < str(q.time)[:10]:
-                acc.rebalance(0.0, q.price, q.time)
-                print(f"{q.time:%H:%M:%S}  {acc.ticker:<6} SELL  {q.price:.2f}  "
+                action = acc.rebalance(0.0, q.price, q.time)
+                print(f"{q.time:%H:%M:%S}  {acc.ticker:<6} {action:<5} {q.price:.2f}  "
                       "(left over from an earlier day)")
                 save_account(log, acc)
             if q.bars.index[-1] >= q.close:  # closing bar: too late to trade
@@ -124,9 +142,12 @@ def live(accounts, strategy: str, log: Path, poll: float) -> None:
                 continue
             if q.bars.index[-1] < q.open or str(q.bars.index[-1]) <= acc.last_bar:
                 continue
-            action = acc.on_bar(q.bars, plans[acc.ticker], q.price, q.time, q.close_tod)
+            if fund is not None and q.bars.index[-1] not in fund.index:
+                continue  # the market fund's bar has not arrived yet
+            action = acc.on_bar(q.prices if rules else q.bars, plans[acc.ticker], q.price, q.time,
+                                q.close_tod, fund)
             save_account(log, acc)
-            held = "in stock" if acc.shares else "in cash"
+            held = "in stock" if acc.shares > 0 else "short" if acc.shares else "in cash"
             print(f"{q.time:%H:%M:%S}  {acc.ticker:<6} {action or 'hold':<5} {q.price:.2f}  "
                   f"{held:<9} account ${acc.equity(q.price):,.2f}")
         if len(done) < len(accounts):
@@ -138,6 +159,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ticker", nargs="+", default=[], help="Yahoo tickers")
     ap.add_argument("--strategy", choices=["auto", *INTRADAY], default="auto")
+    ap.add_argument("--nasdaq", choices=list(PRESETS), help="trade a ready-made Nasdaq strategy")
     ap.add_argument("--replay", type=int, metavar="DAYS", help="practice on the last DAYS days")
     ap.add_argument("--report", action="store_true", help="show live results so far")
     ap.add_argument("--cash", type=float, default=10_000.0, help="pretend dollars per stock")
@@ -150,15 +172,28 @@ def main(argv=None) -> int:
         ap.error("--bar-minutes must be given on the command line")
     if BAR_MINUTES != 5:  # separate accounts, so the two bar sizes can be compared
         a.log = a.log / f"{BAR_MINUTES}min"
+    if a.nasdaq and BAR_MINUTES != 5:
+        ap.error("the Nasdaq strategies are written for 5-minute bars")
     if a.report:
-        files = sorted(a.log.glob("*.json"))
-        if not files:
+        found = False
+        for name in [a.nasdaq] if a.nasdaq else ["", *PRESETS]:
+            files = sorted((a.log / name).glob("*.json"))
+            if files:
+                found = True
+                if name:
+                    print(f"\nNasdaq strategy: {name}")
+                print_report([Account(**json.loads(f.read_text())) for f in files])
+        if not found:
             print("No live results yet.")
-            return 0
-        print_report([Account(**json.loads(f.read_text())) for f in files])
         return 0
+    strategy = a.strategy
+    if a.nasdaq:
+        if a.strategy != "auto":
+            ap.error("choose --strategy or --nasdaq, not both")
+        a.log, a.ticker = a.log / a.nasdaq, a.ticker or PRESETS[a.nasdaq]["tickers"]
+        strategy = RulePlan.new(PRESETS[a.nasdaq]["strategy"], FUND)
     if not a.ticker:
-        ap.error("give at least one --ticker (or --report)")
+        ap.error("give at least one --ticker (or --nasdaq, or --report)")
     if a.replay is not None and not 1 <= a.replay <= 30:
         ap.error("--replay must be 1 to 30 days, so enough history is left to fit on")
     if a.poll < 5:
@@ -167,14 +202,18 @@ def main(argv=None) -> int:
 
     if a.replay:  # practice runs never touch the live log
         accounts = [Account.new(t, a.cash, a.cost_bps) for t in tickers]
+        fund = fetch_chart(FUND) if a.nasdaq and strategy.fund else None
         for acc in accounts:
-            print(describe(acc.ticker, replay(fetch_chart(acc.ticker), acc, a.strategy, a.replay)))
+            print(describe(acc.ticker, replay(fetch_chart(acc.ticker), acc, strategy, a.replay, fund=fund)))
         print_report(accounts)
+        if a.nasdaq:
+            print(f"Days {accounts[0].marks[0]['time'][:10]} to {accounts[0].marks[-1]['time'][:10]}. The most "
+                  "recent 30% of days are left out, because app.py keeps them for its final test.")
         return 0
 
     accounts = [load_account(a.log, t, a.cash, a.cost_bps) for t in tickers]
     try:
-        live(accounts, a.strategy, a.log, a.poll)
+        live(accounts, strategy, a.log, a.poll)
     except KeyboardInterrupt:
         print("\nStopped.")
     print_report(accounts)

@@ -194,3 +194,24 @@ def test_many_stocks_at_once_and_their_final_tests(real):
 def test_group_mistakes_are_explained(real, ticker, words):
     code, r = ask(real, ticker=ticker)
     assert code == 400 and words in r["error"]
+
+
+def test_nasdaq_strategies_are_offered_and_graded_against_the_nasdaq(real):
+    n = json.loads(real("/api/nasdaq")[1])
+    assert n["fund"] == "QQQ" and len(n["presets"]) == 5 and len(n["largest"]) <= app.MOST
+    r = ask(real, market="nasdaq")[1]
+    assert r["market"] == "nasdaq" and r["verdict"]["tries"] == 1
+    assert ask(real)[1]["verdict"]["tries"] == 2  # the other market is a second chance to pass
+    assert [h["market"] for h in json.loads(real("/api/history")[1])] == ["sp500", "nasdaq"]
+    code, no = ask(real, market="dow")
+    assert code == 400 and "market" in no["error"]
+
+
+def test_a_missing_nasdaq_fund_is_not_replaced_by_another_market(real):
+    load = real.tester.load
+    def no_qqq(ticker, tf):
+        if ticker == "QQQ":
+            raise urllib.error.URLError("down")
+        return load(ticker, tf)
+    real.tester.load = no_qqq
+    assert ask(real, market="nasdaq")[0] == 400

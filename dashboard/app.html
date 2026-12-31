@@ -30,6 +30,7 @@ button{cursor:pointer}button:hover{border-color:var(--soft)}
 .quiet{border:0;background:none;color:var(--soft);padding:4px 8px}
 .add{border-style:dashed}
 label.opt{display:inline-flex;gap:8px;align-items:center}
+.about{border-left:3px solid var(--s1);padding:2px 0 2px 14px;margin-bottom:16px;max-width:760px}.about p+p{margin-top:4px}.about a{color:var(--s1)}
 .error{color:var(--bad);margin-top:10px}
 .verdict{border-left:6px solid var(--soft)}
 .verdict h2{font-size:26px;line-height:1.25}
@@ -62,6 +63,8 @@ summary{cursor:pointer}
 
 <form class="card" id="form">
  <div class="row" style="margin-bottom:14px"><span class="word">Start from an example:</span><span id="examples" class="row"></span></div>
+ <div class="row" style="margin-bottom:14px"><span class="word">Trade the Nasdaq:</span><span id="nasdaq" class="row"></span></div>
+ <div id="about" class="about small" hidden></div>
  <div class="part"><b>Stocks</b><div><div class="row cond">
   <input id="ticker" aria-label="Stock symbols" value="AAPL" autocomplete="off" spellcheck="false" maxlength="400">
   <span class="word">using</span>
@@ -70,16 +73,17 @@ summary{cursor:pointer}
    <option value="10m">10-minute prices (last 60 days)</option>
    <option value="1h">hourly prices (about 3 years)</option>
    <option value="1d">daily prices (up to 20 years)</option>
-  </select></div><div class="row"><span class="word">One symbol, or several with commas to test them together. Fill in:</span><span id="pools" class="row"></span></div></div></div>
+  </select></div><div class="row"><span class="word">One symbol, or several with commas to test them together. Fill in:</span><span id="pools" class="row"></span></div>
+  <div class="row" style="margin-top:8px"><label class="word" for="market">Take out the moves of</label><select id="market"><option value="sp500">the S&amp;P 500 (SPY)</option><option value="nasdaq">the Nasdaq-100 (QQQ)</option></select><span class="word">before judging a trade</span></div></div></div>
  <div class="part"><b>Open a trade</b><div>
-  <div class="row cond"><select id="side" aria-label="Direction"><option value="buy">Buy (profit if it rises)</option><option value="short">Short (profit if it falls)</option></select><span class="word">when all of these are true:</span></div>
+  <div class="row cond"><select id="side" aria-label="Direction"><option value="buy">Buy (profit if it rises)</option><option value="short">Short (profit if it falls)</option><option value="both">Buy, or short the opposite</option></select><span class="word">when all of these are true:</span></div>
   <div id="entry"></div><button type="button" class="add" data-add="entry">+ Add a condition</button></div></div>
  <div class="part"><b>Close it</b><div>
   <p class="word cond">at whichever comes first:</p>
   <div class="row cond"><label class="opt"><input type="checkbox" id="use_hold">after</label><input type="number" id="hold_n" aria-label="Time held" min="0" step="any" value="1"><select id="hold_unit" aria-label="Unit"></select></div>
   <div class="row cond"><label class="opt"><input type="checkbox" id="use_target">at a profit of</label><input type="number" id="target" aria-label="Profit target in percent" min="0" step="any" value="1"><span class="word">%</span></div>
   <div class="row cond"><label class="opt"><input type="checkbox" id="use_stop">at a loss of</label><input type="number" id="stop" aria-label="Stop loss in percent" min="0" step="any" value="1"><span class="word">%</span></div>
-  <div class="row cond" id="eod_row"><label class="opt"><input type="checkbox" id="eod">before the market closes each day</label></div>
+  <div class="row cond" id="eod_row"><label class="opt"><input type="checkbox" id="eod">every day</label><select id="eod_how" aria-label="When to get out each day"><option value="before">a little before the market closes</option><option value="close">at the day’s closing price</option></select></div>
   <div id="when"></div><button type="button" class="add" data-add="when">+ Or when a condition is true</button></div></div>
  <div class="part"><b>Trading cost</b><div class="row"><input type="number" id="cost" aria-label="Trading cost in percent" min="0" step="any" value="0.02"><span class="word">% for each buy and sell together. 0.02% suits large, busy stocks.</span></div></div>
  <div class="row"><button class="go" id="go">Test this strategy</button><span class="soft" id="busy" role="status"></span></div>
@@ -106,21 +110,27 @@ const KINDS={
  extreme:['New high or low',['price is at its',['op',{high:'highest',low:'lowest'}],'in',...span()],{op:'high',n:1,unit:'days'}],
  rsi:['RSI',['RSI over',['num','bars'],'bars is',['op',{above:'above',below:'below'}],['num','value']],{op:'below',bars:14,value:30}],
  swings:['Price swings',['swings over the last',...span(),'are',['op',{above:'above',below:'below'}],['num','value'],'times usual'],{op:'below',value:1,n:1,unit:'hours'}],
+ versus:['Price against the market',['price',['op',{falls:'falls',rises:'rises'}],'at least',['num','pct'],'% more than the market over',...span()],{op:'falls',pct:1,n:1,unit:'hours'}],
+ today:['Today’s move',['price is at least',['num','pct'],'%',['op',{rises:'above',falls:'below'}],['since',{open:'today’s opening price',close:'yesterday’s close'}]],{op:'rises',pct:0.5,since:'open'}],
+ opening:['Opening range',['price is',['op',{above:'above',below:'below',inside:'inside'}],'the range of the day’s first',...span()],{op:'above',n:30,unit:'minutes'}],
+ range:['Usual range',['price is',['op',{above:'above',below:'below',inside:'inside'}],['num','value'],'times its usual range for the time of day, over',...span()],{op:'above',value:1,n:14,unit:'days'}],
  time:['Time of day',['time is between',['time','from'],'and',['time','to']],{from:'10:00',to:'15:00'}]};
+const INTRADAY=['time','today','opening','range'];
 const options=(o,v)=>Object.entries(o).map(([k,t])=>`<option value="${k}"${k===v?' selected':''}>${t}</option>`).join('');
 function unitSelect(v){const u=UNITS();if(!u.includes(v))v=u[u.length-1];return options(Object.fromEntries(u.map(x=>[x,x])),v)}
 
 // Starting values that make sense for the chosen price bars.
 function starter(type){const c={type,...KINDS[type][2]};
  if(daily()){if('unit' in c)c.unit='days';if(type==='change')c.n=1;else if('n' in c)c.n=20;if(type==='averages'){c.slow_n=100;c.slow_unit='days'}}
- else if($('timeframe').value==='1h'){if(type==='change'){c.n=2;c.unit='hours'}if(type==='swings')c.unit='days'}
+ else if($('timeframe').value==='1h'){if(type==='opening'){c.n=1;c.unit='hours'}if(type==='change'){c.n=2;c.unit='hours'}if(type==='swings')c.unit='days'}
  return c}
 function addCondition(where,c){
  const row=document.createElement('div');row.className='row cond';row.dataset.where=where;$(where).append(row);
- const draw=c=>{const kinds=Object.entries(KINDS).filter(([k])=>k!=='time'||!daily()||c.type==='time');
+ const draw=c=>{const kinds=Object.entries(KINDS).filter(([k])=>!INTRADAY.includes(k)||!daily()||c.type===k);
   row.innerHTML=(where==='when'?'<span class="word">when</span>':'')+`<select data-k="type" aria-label="Kind of condition">${options(Object.fromEntries(kinds.map(([k,v])=>[k,v[0]])),c.type)}</select><span class="word">:</span>`+
   KINDS[c.type][1].map(p=>{if(typeof p==='string')return `<span class="word">${p}</span>`;const [kind,key]=p;
    if(kind==='op')return `<select data-k="op" aria-label="Comparison">${options(key,c.op)}</select>`;
+   if(kind==='since')return `<select data-k="since" aria-label="Since">${options(key,c.since)}</select>`;
    if(kind==='num')return `<input type="number" step="any" min="0" data-k="${key}" aria-label="${key==='pct'?'Percent':'Number'}" value="${esc(c[key]??'')}">`;
    if(kind==='unit')return `<select data-k="${key}" aria-label="Unit">${unitSelect(c[key])}</select>`;
    return `<input type="time" data-k="${key}" aria-label="Time" value="${esc(c[key])}">`}).join('')+
@@ -129,17 +139,18 @@ function addCondition(where,c){
   row.querySelector('button').onclick=()=>row.remove()};
  draw(c)}
 const readConditions=w=>[...$(w).children].map(r=>Object.fromEntries([...r.querySelectorAll('[data-k]')].map(e=>[e.dataset.k,e.value])));
-const readForm=()=>({ticker:$('ticker').value.trim().toUpperCase(),timeframe:$('timeframe').value,cost:$('cost').value,strategy:{side:$('side').value,entry:readConditions('entry'),
+const readForm=()=>({ticker:$('ticker').value.trim().toUpperCase(),timeframe:$('timeframe').value,cost:$('cost').value,market:$('market').value,strategy:{side:$('side').value,entry:readConditions('entry'),
  exit:{hold:$('use_hold').checked?{n:$('hold_n').value,unit:$('hold_unit').value}:null,target_pct:$('use_target').checked?$('target').value:null,
-  stop_pct:$('use_stop').checked?$('stop').value:null,when:readConditions('when'),end_of_day:!daily()&&$('eod').checked}}});
-function fill(timeframe,s){
+  stop_pct:$('use_stop').checked?$('stop').value:null,when:readConditions('when'),end_of_day:!daily()&&$('eod').checked&&($('eod_how').value==='close'?'close':true)}}});
+function fill(timeframe,s,market='sp500'){
+ $('market').value=market;$('about').hidden=true;
  $('timeframe').value=timeframe;$('side').value=s.side;$('entry').innerHTML=$('when').innerHTML='';
  s.entry.forEach(c=>addCondition('entry',c));(s.exit.when||[]).forEach(c=>addCondition('when',c));
  $('use_hold').checked=!!s.exit.hold;if(s.exit.hold)$('hold_n').value=s.exit.hold.n;
  $('hold_unit').innerHTML=unitSelect(s.exit.hold?s.exit.hold.unit:'hours');
  $('use_target').checked=!!s.exit.target_pct;if(s.exit.target_pct)$('target').value=s.exit.target_pct;
  $('use_stop').checked=!!s.exit.stop_pct;if(s.exit.stop_pct)$('stop').value=s.exit.stop_pct;
- $('eod').checked=!!s.exit.end_of_day;$('eod_row').hidden=daily()}
+ $('eod').checked=!!s.exit.end_of_day;$('eod_how').value=s.exit.end_of_day==='close'?'close':'before';$('eod_row').hidden=daily()}
 $('timeframe').onchange=()=>{ // keep what was typed, but daily prices only know days
  document.querySelectorAll('[data-k$=unit],#hold_unit').forEach(e=>e.innerHTML=unitSelect(e.value));$('eod_row').hidden=daily()};
 document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>addCondition(b.dataset.add,starter('change')));
@@ -154,6 +165,12 @@ EXAMPLES.forEach(([name,tf,s])=>{const b=document.createElement('button');b.type
 fill(EXAMPLES[0][1],EXAMPLES[0][2]);
 const POOLS={'20 large companies':'AAPL, MSFT, NVDA, AMZN, GOOGL, META, JPM, V, UNH, LLY, JNJ, XOM, CVX, PG, KO, WMT, HD, CAT, BA, DIS','9 sector funds':'XLK, XLF, XLE, XLV, XLI, XLP, XLY, XLU, XLB'};
 Object.entries(POOLS).forEach(([name,t])=>{const b=document.createElement('button');b.type='button';b.textContent=name;b.onclick=()=>$('ticker').value=t;$('pools').append(b)});
+async function loadNasdaq(){
+ let n;try{n=await api('/api/nasdaq')}catch{return}
+ const pool=document.createElement('button');pool.type='button';pool.textContent='20 large Nasdaq stocks';pool.onclick=()=>{$('ticker').value=n.largest.join(', ');$('market').value='nasdaq'};$('pools').append(pool);
+ n.presets.forEach(p=>{const b=document.createElement('button');b.type='button';b.textContent=p.name;b.onclick=()=>{
+  $('ticker').value=p.tickers.join(', ');fill(p.timeframe,p.strategy,'nasdaq');
+  $('about').innerHTML=`<p>${esc(p.idea)}</p><p><b>Who trades like this:</b> ${esc(p.firms)}</p><p><b>Simplified here:</b> ${esc(p.simplified)}</p><p><b>Track record:</b> ${esc(p.record)}</p><p>Source: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.source)}</a></p>`;$('about').hidden=false};$('nasdaq').append(b)})}
 const symbols=r=>r.stocks?r.stocks.join(', '):r.stock;
 
 async function api(path,body){let r;
@@ -223,7 +240,7 @@ function stocksCard(r){
  const b=r.by_stock;if(!b)return '';const up=b.filter(x=>x.strategy>x.hold).length;
  return `<div class="card"><h2>Stock by stock</h2><p>Your strategy made more than holding on ${up} of ${b.length} stocks.</p><div style="margin-top:8px">${table(['Stock','Trades','Average trade','Beyond holding, per trade','$10,000 in your strategy','$10,000 held'],b.map(x=>tr([esc(x.name),x.n,pct(x.net),pct(x.excess),usd(x.strategy),usd(x.hold)])))}</div>
  <p class="small soft" style="margin-top:8px">With this many stocks, some do well by luck. Keeping only the best ones and testing again is picking winners after the race, so it counts as another try.</p></div>`}
-const hedgeNote=r=>{const h=r.hedge;if(!h)return '';const less=1-(h.sd_after/h.sd_before)**2;return `<p class="small soft">Graded with the S&amp;P 500’s moves taken out of each trade (beta ${h.beta.toFixed(2)}). That cuts the typical swing of a trade from ${h.sd_before.toFixed(2)}% to ${h.sd_after.toFixed(2)}%${!r.by_stock&&less>.05?`, so about ${(100*less).toFixed(0)}% fewer trades can settle it`:''}. Timing the whole market earns no credit here.</p>`};
+const hedgeNote=r=>{const h=r.hedge;if(!h)return '';const less=1-(h.sd_after/h.sd_before)**2;return `<p class="small soft">Graded with ${esc(h.name)}’s moves taken out of each trade (beta ${h.beta.toFixed(2)}). That cuts the typical swing of a trade from ${h.sd_before.toFixed(2)}% to ${h.sd_after.toFixed(2)}%${!r.by_stock&&less>.05?`, so about ${(100*less).toFixed(0)}% fewer trades can settle it`:''}. Timing the whole market earns no credit here.</p>`};
 const leftOut=r=>r.left_out&&r.left_out.length?`<p class="small soft">Left out: ${r.left_out.map(x=>`${esc(x.name)} (${esc(x.why)})`).join(', ')}.</p>`:'';
 const MORE={'1h':'Test on hourly prices','1d':'Test on daily prices'};
 function improveCard(r){
@@ -257,23 +274,23 @@ function show(r){
  <div class="two"><div class="card"><h2>Skill or luck?</h2><p class="small soft">Your rules on ${r.luck.n.toLocaleString()} ${r.by_stock?`simulated markets, where these ${r.stocks.length} stocks move together as they really do,`:`simulated histories that swing like ${esc(r.stock)}`} but cannot be predicted. Half are mirror images of the other half. Skill would put your line far to the right.</p><div id="c_luck"></div></div>
  ${!s?'':`<div class="card"><h2>Filter from the losses</h2><p>${esc(s.text)}</p>${s.change?`<p class="small soft" style="margin:6px 0 10px">Last 30% of the practice days: ${pct(s.before)} a trade before, ${pct(s.after)} after (${s.n_after} trades). Testing it counts as another try.</p><button type="button" id="apply">Test with this change</button>`:''}</div>`}</div>
  <div class="card"><h2>Where it makes and loses money</h2><p class="small soft">Average profit per trade after costs. Thin lines show the likely range; when they cross zero, the group could go either way.</p><div id="c_groups" style="max-width:640px"></div></div>
- <div class="card"><details><summary>Last ${r.recent.length} trades</summary>${table([...(r.by_stock?['Stock']:[]),'Opened','Closed','In','Out','Profit','Closed because'],r.recent.map(x=>tr([...(r.by_stock?[esc(x.stock)]:[]),x.opened,x.closed,x.in.toFixed(2),x.out.toFixed(2),pct(x.net),x.why])))}</details></div>
+ <div class="card"><details><summary>Last ${r.recent.length} trades</summary>${table([...(r.by_stock?['Stock']:[]),'Opened','Closed',...(r.strategy.side==='both'?['Side']:[]),'In','Out','Profit','Closed because'],r.recent.map(x=>tr([...(r.by_stock?[esc(x.stock)]:[]),x.opened,x.closed,...(r.strategy.side==='both'?[x.side==='buy'?'Bought':'Shorted']:[]),x.in.toFixed(2),x.out.toFixed(2),pct(x.net),x.why])))}</details></div>
  <div class="card"><details><summary>The statistics</summary>
  ${table(['Measure','Value'],[['t statistic of the average trade beyond drift (QR regression, clustered by '+(t.period>1?t.period+'-day periods':'day')+')',t.t==null?'n/a':t.t.toFixed(2)],...(t.edge!=null?[['Largest likely edge per trade (95% confidence)',t.edge>0?pct(t.edge):'none']]:[]),...(r.hedge?[['Average beyond holding, with the market’s moves left in',pct(t.beyond_holding)]]:[]),['Chance of doing this well by luck',(100*v.p).toFixed(1)+'%'],[r.stage==='final'?'Needed for “Works”':'Needed for “Promising”','under '+(100*v.alpha).toFixed(1)+'%'],[r.stage==='final'?'Versions that have seen these days':'Versions tried on '+(r.by_stock?'any of these stocks':'this stock'),v.tries],...(r.alpha?[['Daily alpha (QR regression on the stock’s returns)',`${pct(r.alpha.alpha_daily)} a day, t = ${r.alpha.t.toFixed(2)}`],['Beta',r.alpha.beta.toFixed(2)],['R²',r.alpha.r2.toFixed(2)]]:[])].map(tr))}
  ${s&&s.model?`<p class="small soft" style="margin:14px 0 4px">What explains the trades’ residuals (QR regression, first 70% of the practice days, ${s.model.n} trades, F-test p = ${s.model.p.toFixed(3)})</p>`+table(['Situation','Effect per trade','t'],s.model.rows.map(x=>tr([esc(x.name),pct(x.coef),x.t.toFixed(2)]))):''}</details></div>`);
  box.hidden=false;
- const load=(id,tf,s)=>{if($(id))$(id).onclick=()=>{$('ticker').value=symbols(r);$('cost').value=r.cost;fill(tf,s);test()}};
+ const load=(id,tf,s)=>{if($(id))$(id).onclick=()=>{$('ticker').value=symbols(r);$('cost').value=r.cost;fill(tf,s,r.market);test()}};
  if(r.improve){load('improve',r.timeframe,r.improve.strategy);if(r.improve.longer)load('longer',r.improve.longer.timeframe,r.improve.longer.strategy)}
- if($('pool'))$('pool').onclick=()=>{$('ticker').value=POOLS['20 large companies'];$('cost').value=r.cost;fill(r.timeframe,r.strategy);test()};
+ if($('pool'))$('pool').onclick=()=>{$('ticker').value=POOLS['20 large companies'];$('cost').value=r.cost;fill(r.timeframe,r.strategy,r.market);test()};
  if(!some)return;
- if($('final'))$('final').onclick=()=>{if(confirm(`Take the ${r.final.once?'one ':''}final test for ${symbols(r)} with these rules?${r.stocks.length>1?` It uses up the final test of all ${r.stocks.length} stocks.`:''}\n\n${r.text}`))test({ticker:symbols(r),timeframe:r.timeframe,cost:r.cost,strategy:r.strategy,final:true})};
+ if($('final'))$('final').onclick=()=>{if(confirm(`Take the ${r.final.once?'one ':''}final test for ${symbols(r)} with these rules?${r.stocks.length>1?` It uses up the final test of all ${r.stocks.length} stocks.`:''}\n\n${r.text}`))test({ticker:symbols(r),timeframe:r.timeframe,cost:r.cost,market:r.market,strategy:r.strategy,final:true})};
  moneyChart($('c_money'),r.charts,held(r));luckChart($('c_luck'),r.luck,r.luck.t??0);groupChart($('c_groups'),r.groups);
- if(s&&s.change)$('apply').onclick=()=>{$('ticker').value=symbols(r);$('cost').value=r.cost;fill(r.timeframe,s.change);test()}}
+ if(s&&s.change)$('apply').onclick=()=>{$('ticker').value=symbols(r);$('cost').value=r.cost;fill(r.timeframe,s.change,r.market);test()}}
 
 async function loadHistory(){
  let h;try{h=await api('/api/history')}catch{return}
  $('history').hidden=!h.length;const names={'5m':'5 min','10m':'10 min','1h':'1 hour','1d':'1 day'};
  $('history').innerHTML='<h2>Strategies you have tried</h2><p class="small soft">Click one to load it into the form.</p>'+table(['Stock','Prices','Test','Strategy','Verdict','Trades','Average trade'],h.map((x,i)=>`<tr class="pick" data-i="${i}" tabindex="0"><td class="l" title="${esc(symbols(x))}">${esc(x.stock)}</td><td>${names[x.timeframe]}</td><td class="l">${{practice:'Practice',final:'Final'}[x.stage]||'All days'}</td><td class="l wrap">${esc(x.text)}</td><td class="l">${esc(x.title)}</td><td>${x.n}</td><td>${x.n?pct(x.net):''}</td></tr>`),[0,2,3,4]);
- $('history').querySelectorAll('.pick').forEach(e=>{const go=()=>{const x=h[e.dataset.i];$('ticker').value=symbols(x);$('cost').value=x.cost;fill(x.timeframe,x.strategy);scrollTo({top:0,behavior:'smooth'})};e.onclick=go;e.onkeydown=k=>{if(k.key==='Enter')go()}})}
-loadHistory();
+ $('history').querySelectorAll('.pick').forEach(e=>{const go=()=>{const x=h[e.dataset.i];$('ticker').value=symbols(x);$('cost').value=x.cost;fill(x.timeframe,x.strategy,x.market);scrollTo({top:0,behavior:'smooth'})};e.onclick=go;e.onkeydown=k=>{if(k.key==='Enter')go()}})}
+loadHistory();loadNasdaq();
 </script></body></html>
