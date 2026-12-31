@@ -18,7 +18,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 KEYS = Path.home() / ".nasdaq-options" / "alpaca-sim.json"
 SIM = "https://paper-api.alpaca.markets"
@@ -107,11 +109,16 @@ class Alpaca:
         level = a.get("options_trading_level", a.get("options_approved_level"))
         return {"number": f"...{str(a.get('account_number', ''))[-4:]}", "worth": float(a["equity"]),
                 "cash": float(a["cash"]), "power": float(a.get("options_buying_power") or a["buying_power"]),
-                "level": None if level is None else int(level),
+                "buying": float(a["buying_power"]), "level": None if level is None else int(level),
                 "blocked": any(a.get(k) for k in ("trading_blocked", "account_blocked", "trade_suspended_by_user"))}
 
     def is_open(self) -> bool:
         return bool(self._ask("GET", f"{SIM}/v2/clock")["is_open"])
+
+    def closes(self):
+        """When the session that is on ends, in New York time."""
+        end = self._ask("GET", f"{SIM}/v2/clock")["next_close"]
+        return datetime.fromisoformat(end).astimezone(ZoneInfo("America/New_York")).replace(tzinfo=None)
 
     def spot(self, fund: str) -> float:
         """The last trade seen on IEX, the exchange whose prices are free."""
@@ -173,6 +180,15 @@ class Alpaca:
         else:
             body |= {"order_class": "mleg", "legs": [
                 {"symbol": s, "ratio_qty": "1", "side": side(i), "position_intent": i} for s, i in legs]}
+        return self._order(self._ask("POST", f"{SIM}/v2/orders", body))
+
+    def send_shares(self, name: str, symbol: str, shares: int, stop: float | None = None) -> Order:
+        """Buy shares, or sell or short them if `shares` is negative, at the market's price today. With `stop`, only once
+        the price gets there, and the order waits at the broker until then."""
+        body = {"symbol": symbol, "qty": str(abs(shares)), "side": "buy" if shares > 0 else "sell", "type": "market",
+                "time_in_force": "day", "client_order_id": name}
+        if stop is not None:
+            body |= {"type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "gtc"}
         return self._order(self._ask("POST", f"{SIM}/v2/orders", body))
 
     def find(self, name: str) -> Order | None:

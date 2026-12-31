@@ -48,6 +48,7 @@ Conventions:
   analysis/broker_desk.py). Only the sim address may be in the code. Real orders wait until Brennan asks for them.
 - Broker keys live in the user's home folder (broker.KEYS). Never read, print, log, commit or ask for them.
 - Every order's name is saved before it is sent, and a lost answer is looked up by that name, never sent again.
+- trade_shares.py --trade places sim trades without asking. Run it for Brennan only for a session Brennan approved.
 - A stop waits at the broker for calls and puts (BrokerDesk._protect). Cancel it, and see that it is gone, before any other exit.
 - Mark placeholder choices with "GUESS" in comments.
 - Run tests with `python -m pytest -q` (needs requirements.txt installed).

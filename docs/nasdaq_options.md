@@ -164,6 +164,18 @@ Holding QQQ made +18.8% a year, with a worst fall of 36%. The idea was published
 
 2026 and the locked days of QQQ's hourly and 5-minute prices are now used up, as are its daily ones since 2017. Only new days can prove anything about QQQ.
 
+### Trading it on the sim account
+
+`python trade_shares.py --trade` trades "Unusual move" on QQQ shares in the Alpaca sim account, without a question per trade. Each trade
+uses the whole account and borrows nothing. It buys or shorts, as in the replay. On five real December days fed to it bar by bar, all
+12 trades opened and closed at the same times as the replay's, except that it leaves 3 minutes before the close instead of at it.
+
+- A stop order 2% away waits at Alpaca in case the program fails. The replay had none; it would have touched 2 of 4,160 trades.
+- Live signals use Yahoo's prices. They differ from Alpaca's by about 0.001% on average, but a signal near its line can still come a bar
+  earlier or later, or not at all: since mid-November 38 of 53 trades opened and closed at the same time with both.
+- One session proves nothing. At the size of edge seen so far, it takes years of trades to tell it from luck.
+- The replay counted 16:00 as the close on the 19 half days since 2016. Corrected, the results above do not change (t 3.2 and 0.9).
+
 ## Every strategy the research round tried, on shares
 
 Five research agents each took one family and fixed the settings before testing. Profit per trade after 0.02% costs, and

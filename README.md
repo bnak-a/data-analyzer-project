@@ -446,6 +446,9 @@ documentation describes. First run on a real sim account:
 
 `trading/broker.py` talks to Alpaca, `analysis/broker_desk.py` follows the orders.
 
+`python trade_shares.py` watches "Unusual move" on QQQ shares, the best lead of the ten-year replay but not proven. With `--trade` it
+places the trades on the sim account by itself (`analysis/share_desk.py`). Keep it running until the market closes.
+
 `trading/nasdaq_options.py` has the strategies, `analysis/options.py` the option test, `analysis/options_desk.py` the
 live part. `docs/nasdaq_options.md` has the method, the results and what to be careful about. Past option prices are
 modelled, not real.
