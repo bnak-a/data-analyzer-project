@@ -5,8 +5,13 @@ rules and see whether they work.
     python app.py --port 9000    # if 8765 is taken
     python app.py --no-browser   # only print the address
 
+The top of the page looks for a Nasdaq options trade to make right now, and trades it with pretend
+money once you confirm it. It is kept in options_log/ (not committed). Keep this program running while
+such a trade is open: it is what sells at the stop. After python broker_setup.py, it uses your brokerage
+sim account instead: that account's option prices, balance and orders.
+
 Everything runs on this computer. Prices are downloaded from Yahoo Finance when you press Test.
-No real money is involved and nothing here can place an order. Type SIM-REVERT, SIM-TREND or
+No real money is involved: orders can only go to a sim account. Type SIM-REVERT, SIM-TREND or
 SIM-GBM as the stock to practice without internet. Strategies you try are remembered in
 strategy_log/ (not committed), because the verdict gets stricter the more you try, and because the
 final test on the locked days can be taken only once.
@@ -32,15 +37,19 @@ os.environ["BAR_MINUTES"] = "5"  # the page has its own choice of bar size, per 
 
 from analysis.attempts import Attempts
 from analysis.better import improve
+from analysis.broker_desk import BrokerDesk
 from analysis.demo_data import DEMOS
+from analysis.options_desk import Desk, keep_watching
 from analysis.verdict import (MIN_DAYS, MIN_TRADES, Group, Stock, load_stock, lock_bar,
                               make_group, test_strategy)
+from trading.broker import Alpaca, BrokerError
 from trading.nasdaq import FUND, LARGEST, PRESETS
 from trading.rules import TIMEFRAMES, RuleError, _number, clean_strategy
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard" / "app.html"
 LOG = HERE / "strategy_log" / "tests.json"
+OPTIONS = HERE / "options_log"
 SP500 = "SPY"  # a fund that holds the S&P 500; its daily prices here include dividends
 MARKETS = {"sp500": SP500, "nasdaq": FUND}  # whose moves are taken out of trades before grading
 MOST = 30      # stocks in one test
@@ -175,7 +184,7 @@ def tidy(x):
     return None if isinstance(x, float) and not math.isfinite(x) else x
 
 
-def handler(tester: Tester):
+def handler(tester: Tester, desk: Desk):
     class Handler(BaseHTTPRequestHandler):
         def reply(self, code: int, body, kind="application/json"):
             data = body if isinstance(body, bytes) else json.dumps(tidy(body)).encode()
@@ -203,6 +212,11 @@ def handler(tester: Tester):
                 self.reply(200, PAGE.read_bytes(), "text/html")
             elif self.path == "/api/nasdaq":
                 self.reply(200, {"fund": FUND, "largest": LARGEST, "presets": list(PRESETS.values())})
+            elif self.path == "/api/options":
+                try:
+                    self.reply(200, desk.status())
+                except BrokerError as err:
+                    self.reply(400, {"error": str(err)})
             elif self.path == "/api/history":
                 self.reply(200, tester.attempts.items[::-1])
             else:
@@ -211,7 +225,11 @@ def handler(tester: Tester):
         def do_POST(self):
             if not self.local():
                 return
-            if self.path != "/api/test":
+            actions = {"/api/test": tester.test,
+                       "/api/options/find": lambda a: desk.find(a.get("risk"), a.get("start")),
+                       "/api/options/confirm": lambda a: desk.confirm(a.get("id")),
+                       "/api/options/close": lambda a: desk.close(a.get("id"))}
+            if self.path not in actions:
                 return self.reply(404, {"error": "Not found."})
             try:
                 size = int(self.headers.get("Content-Length", 0))
@@ -223,9 +241,14 @@ def handler(tester: Tester):
             except ValueError:
                 return self.reply(400, {"error": "The request was not readable."})
             try:
-                self.reply(200, tester.test(ask))
+                self.reply(200, actions[self.path](ask))
             except RuleError as err:
                 self.reply(400, {"error": str(err)})
+            except BrokerError as err:
+                self.reply(400, {"error": str(err)})
+            except urllib.error.URLError:
+                self.reply(400, {"error": "Could not reach Yahoo Finance. Check the internet connection "
+                                          "and try again. Nothing was bought or sold."})
             except Exception as err:  # keep the page alive; details go to the terminal
                 self.log_error("%r", err)
                 import traceback
@@ -245,12 +268,19 @@ def main(argv=None):
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler(Tester()))
+        broker = Alpaca.from_file()
+    except BrokerError as err:
+        ap.error(str(err))
+    desk = BrokerDesk(OPTIONS, broker) if broker else Desk(OPTIONS)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler(Tester(), desk))
     except OSError:
         ap.error(f"port {args.port} is in use; is app.py already running? "
                  f"Otherwise try --port {args.port + 1}")
     url = f"http://localhost:{args.port}/"
+    print(f"Options desk: {f'{broker.name} (sim, no real money)' if broker else 'its own pretend account'}")
     print(f"Strategy tester running at {url}\nPress Ctrl+C to stop.")
+    threading.Thread(target=keep_watching, args=(desk,), daemon=True).start()
     if not args.no_browser:
         webbrowser.open(url)
     try:

@@ -7,3 +7,7 @@ data/raw/
 paper_log/
 dashboard/*_10min.*
 strategy_log/
+
+options_log/
+research/replay/*.pkl
+research/replay/*.log
